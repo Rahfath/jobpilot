@@ -4,11 +4,29 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from jobpilot.infra.tables import Base
+
+_EXTRA_JOB_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("cv_variant", "VARCHAR(64)"),
+    ("embed_score", "FLOAT"),
+    ("match_score", "INTEGER"),
+    ("matched_skills_json", "TEXT"),
+    ("missing_skills_json", "TEXT"),
+    ("match_reason", "TEXT"),
+)
+
+
+def _ensure_sqlite_columns(engine: Engine) -> None:
+    """Add any columns introduced in later parts to an existing SQLite jobs table."""
+    with engine.begin() as conn:
+        existing = {row[1] for row in conn.execute(text("PRAGMA table_info(jobs)")).all()}
+        for name, ddl_type in _EXTRA_JOB_COLUMNS:
+            if name not in existing:
+                conn.execute(text(f"ALTER TABLE jobs ADD COLUMN {name} {ddl_type}"))
 
 
 def _configure_sqlite(dbapi_connection: Any, _connection_record: Any) -> None:
@@ -29,6 +47,8 @@ def create_db_engine(database_url: str) -> Engine:
     if url.drivername.startswith("sqlite"):
         event.listen(engine, "connect", _configure_sqlite)
     Base.metadata.create_all(engine)
+    if url.drivername.startswith("sqlite"):
+        _ensure_sqlite_columns(engine)
     return engine
 
 

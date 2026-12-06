@@ -5,13 +5,17 @@ description = "Local CLI tool that discovers email-apply jobs, scores them again
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "fastembed>=0.9.1",
+    "numpy>=2.5.5",
     "openai>=1.60.0",
     "pydantic>=2.10.0",
     "pydantic-settings>=2.7.0",
+    "pypdf>=7.2.0",
     "python-jobspy>=1.5.0",
     "pyyaml>=6.0.2",
     "rich>=13.9.0",
     "sqlalchemy>=2.0.36",
+    "tenacity>=9.2.1",
     "typer>=0.15.0",
 ]
 

@@ -2,12 +2,37 @@
 so any stage can run alone (`jobpilot match`) or resume after a crash."""
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
+from dataclasses import dataclass
+
+import numpy as np
 
 from jobpilot.context import AppContext
-from jobpilot.core.models import JobPosting, SearchCriteria
+from jobpilot.core.config import load_profile
+from jobpilot.core.models import JobPosting, JobRecord, JobStatus, SearchCriteria
+from jobpilot.matching.embedder import best_resume
+from jobpilot.matching.resumes import load_resumes
+from jobpilot.matching.scorer import MatchScorer
+from jobpilot.processing.extract import enrich
+from jobpilot.processing.filters import build_rules, first_rejection
 from jobpilot.processing.normalize import build_dedupe_key, normalize_posting
 from jobpilot.sources import build_sources
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ScreenReport:
+    screened: int
+    filtered_out: int
+
+
+@dataclass(frozen=True)
+class MatchReport:
+    pre_filtered: int
+    llm_scored: int
+    matched: list[JobRecord]
 
 
 class Pipeline:
@@ -18,11 +43,111 @@ class Pipeline:
         self._repo = ctx.repo
 
     def discover(self, criteria: SearchCriteria) -> int:
-        """Fetch postings from all configured sources, normalize, and store unseen ones."""
+        """Fetch postings from all configured sources, enrich, and store unseen ones."""
 
         def _stream() -> Iterator[JobPosting]:
             for source in build_sources(self._ctx.settings.sources):
                 for posting in source.fetch(criteria):
-                    yield normalize_posting(posting)
+                    yield enrich(normalize_posting(posting))
 
         return self._repo.add_new(_stream(), key_fn=build_dedupe_key)
+
+    def screen(self, criteria: SearchCriteria) -> ScreenReport:
+        """Enrich NEW jobs and apply hard filter rules before any AI call."""
+        cfg = self._ctx.settings.filters
+        recent = self._repo.companies_applied_since(days=cfg.skip_company_applied_within_days)
+        rules = build_rules(cfg, criteria, recent)
+
+        screened = 0
+        filtered_out = 0
+        for job in self._repo.list_by_status(JobStatus.NEW):
+            enriched = enrich(job.posting)
+            if enriched.emails != job.posting.emails or enriched.work_type != job.posting.work_type:
+                self._repo.update_posting_enrichment(job.id, enriched)
+
+            reason = first_rejection(enriched, rules)
+            if reason:
+                self._repo.set_status(job.id, JobStatus.FILTERED_OUT, reason=reason)
+                filtered_out += 1
+            else:
+                self._repo.set_status(job.id, JobStatus.SCREENED)
+                screened += 1
+        return ScreenReport(screened=screened, filtered_out=filtered_out)
+
+    def match(self, profile_name: str = "default") -> MatchReport:
+        """Pre-score SCREENED jobs with embeddings, then score top candidates with the LLM."""
+        jobs = self._repo.list_by_status(JobStatus.SCREENED)
+        if not jobs:
+            return MatchReport(pre_filtered=0, llm_scored=0, matched=[])
+
+        cfg = self._ctx.settings.matching
+        profile = load_profile(profile_name, self._ctx.settings.profiles_dir)
+        variants = load_resumes(
+            profile_name,
+            self._ctx.settings.profiles_dir,
+            profile,
+            self._ctx.embedder,
+        )
+
+        resume_vectors = np.asarray([v.vector for v in variants], dtype=np.float32)
+        job_texts = [f"{j.posting.title}\n{j.posting.description[:2000]}" for j in jobs]
+        job_vectors = self._ctx.embedder.embed(job_texts)
+        best_indices, best_scores = best_resume(job_vectors, resume_vectors)
+
+        scorer = MatchScorer(self._ctx.llm)
+        pre_filtered = 0
+        llm_scored = 0
+        matched_ids: list[int] = []
+
+        for idx, job in enumerate(jobs):
+            variant = variants[int(best_indices[idx])]
+            sim = float(best_scores[idx])
+
+            if sim < cfg.embed_threshold:
+                self._repo.save_match_result(
+                    job.id,
+                    status=JobStatus.LOW_MATCH,
+                    cv_variant=variant.name,
+                    embed_score=sim,
+                    reason=f"embed score {sim:.2f} < {cfg.embed_threshold:.2f}",
+                )
+                pre_filtered += 1
+                continue
+
+            if llm_scored >= cfg.max_llm_calls_per_run:
+                log.info(
+                    "Reached max_llm_calls_per_run (%d); remaining screened jobs left queued.",
+                    cfg.max_llm_calls_per_run,
+                )
+                break
+
+            try:
+                verdict = scorer.score(job.posting, variant.text)
+            except Exception as exc:
+                log.exception("LLM scoring failed for job %d (%s)", job.id, job.posting.title)
+                self._repo.set_status(job.id, JobStatus.FAILED, reason=f"LLM error: {exc}")
+                continue
+
+            llm_scored += 1
+            is_match = verdict.decision == "apply" and verdict.score >= cfg.min_llm_score
+            new_status = JobStatus.MATCHED if is_match else JobStatus.LOW_MATCH
+            self._repo.save_match_result(
+                job.id,
+                status=new_status,
+                cv_variant=variant.name,
+                embed_score=sim,
+                match_result=verdict,
+                reason=None if is_match else verdict.reason,
+            )
+            if is_match:
+                matched_ids.append(job.id)
+
+        matched_records = [
+            r for r in self._repo.list_by_status(JobStatus.MATCHED) if r.id in set(matched_ids)
+        ]
+        matched_records.sort(key=lambda r: r.match_score or 0, reverse=True)
+        return MatchReport(
+            pre_filtered=pre_filtered,
+            llm_scored=llm_scored,
+            matched=matched_records,
+        )

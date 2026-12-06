@@ -17,7 +17,7 @@ from jobpilot.context import AppContext
 from jobpilot.core.config import Settings, load_profile, load_settings
 from jobpilot.core.errors import ConfigError, ProfileError
 from jobpilot.core.logging import setup_logging
-from jobpilot.core.models import SearchCriteria, WorkType
+from jobpilot.core.models import JobStatus, SearchCriteria, WorkType
 from jobpilot.pipeline.runner import Pipeline
 
 app = typer.Typer(
@@ -282,6 +282,99 @@ def discover(
     table.add_row("New jobs added", str(added))
     table.add_row("Total jobs in DB", str(total))
     console.print(table)
+
+
+@app.command()
+def match(
+    ctx: typer.Context,
+    work_type: Annotated[
+        WorkType | None,
+        typer.Option("--work-type", help="Work arrangement filter: any, remote, hybrid, onsite."),
+    ] = None,
+) -> None:
+    """Screen new jobs with hard filters and score candidates against your CVs."""
+    profile_name = _get_profile(ctx)
+    settings = load_settings()
+    setup_logging(settings.logs_dir)
+
+    criteria = SearchCriteria(
+        keywords=settings.search.keywords,
+        country=settings.search.country,
+        work_type=work_type or settings.search.work_type,
+        posted_within_days=settings.search.posted_within_days,
+        results_per_keyword=settings.search.results_per_keyword,
+    )
+
+    app_ctx = AppContext(settings)
+    pipeline = Pipeline(app_ctx)
+    screen_report = pipeline.screen(criteria)
+    match_report = pipeline.match(profile_name=profile_name)
+
+    console.print(
+        f"Screened: [green]{screen_report.screened}[/green] kept, "
+        f"[yellow]{screen_report.filtered_out}[/yellow] filtered out | "
+        f"Embed dropped: [yellow]{match_report.pre_filtered}[/yellow] | "
+        f"LLM scored: [cyan]{match_report.llm_scored}[/cyan] | "
+        f"Matched: [green]{len(match_report.matched)}[/green]"
+    )
+
+    table = Table(title=f"jobpilot match (profile: {profile_name})")
+    table.add_column("Score", justify="right", style="green")
+    table.add_column("Title", style="cyan")
+    table.add_column("Company")
+    table.add_column("CV variant", style="magenta")
+    table.add_column("Missing skills")
+
+    for job in match_report.matched:
+        table.add_row(
+            str(job.match_score if job.match_score is not None else "-"),
+            job.posting.title,
+            job.posting.company,
+            job.cv_variant or "-",
+            ", ".join(job.missing_skills) if job.missing_skills else "-",
+        )
+    console.print(table)
+
+
+@app.command()
+def status(
+    limit: Annotated[
+        int,
+        typer.Option("--limit", "-n", min=1, max=100, help="Max rejection rows to display."),
+    ] = 20,
+) -> None:
+    """Show job counts per status and recent filter rejection reasons."""
+    settings = load_settings()
+    setup_logging(settings.logs_dir)
+    app_ctx = AppContext(settings)
+
+    counts = app_ctx.repo.count_by_status()
+    summary = Table(title="jobpilot status")
+    summary.add_column("Status", style="cyan")
+    summary.add_column("Count", justify="right", style="green")
+    for st in JobStatus:
+        count = counts.get(st, 0)
+        if count:
+            summary.add_row(st.value, str(count))
+    if not counts:
+        summary.add_row("(empty)", "0")
+    console.print(summary)
+
+    rejected = app_ctx.repo.list_by_status(JobStatus.FILTERED_OUT, limit=limit)
+    if rejected:
+        rej_table = Table(title=f"Filtered out (showing up to {limit})")
+        rej_table.add_column("ID", justify="right", style="dim")
+        rej_table.add_column("Company")
+        rej_table.add_column("Title")
+        rej_table.add_column("Reason", style="yellow")
+        for job in rejected:
+            rej_table.add_row(
+                str(job.id),
+                job.posting.company,
+                job.posting.title,
+                job.status_reason or "-",
+            )
+        console.print(rej_table)
 
 
 def _check_llm(settings: Settings, record: Callable[[str, str, str], None]) -> None:

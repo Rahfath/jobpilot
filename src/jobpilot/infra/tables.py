@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 
-from sqlalchemy import Date, DateTime, Integer, String, Text
+from sqlalchemy import Date, DateTime, Float, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from jobpilot.core.models import JobStatus, WorkType
@@ -37,6 +37,12 @@ class JobRow(Base):
         String(32), nullable=False, default=JobStatus.NEW.value, index=True
     )
     status_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cv_variant: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    embed_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    match_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    matched_skills_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    missing_skills_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    match_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )

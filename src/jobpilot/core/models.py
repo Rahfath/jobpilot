@@ -94,6 +94,12 @@ class JobRecord(BaseModel):
     posting: JobPosting
     status: JobStatus
     status_reason: str | None = None
+    cv_variant: str | None = None
+    embed_score: float | None = None
+    match_score: int | None = None
+    matched_skills: list[str] = Field(default_factory=list)
+    missing_skills: list[str] = Field(default_factory=list)
+    match_reason: str | None = None
     created_at: datetime
     updated_at: datetime
     applied_at: datetime | None = None

@@ -4,13 +4,13 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from jobpilot.core.models import JobPosting, JobRecord, JobStatus, WorkType
+from jobpilot.core.models import JobPosting, JobRecord, JobStatus, MatchResult, WorkType
 from jobpilot.infra.tables import JobRow
 
 
@@ -39,6 +39,12 @@ def _to_row(posting: JobPosting, dedupe_key: str) -> JobRow:
 
 def _to_record(row: JobRow) -> JobRecord:
     emails: list[str] = json.loads(row.emails_json) if row.emails_json else []
+    matched_skills: list[str] = (
+        json.loads(row.matched_skills_json) if row.matched_skills_json else []
+    )
+    missing_skills: list[str] = (
+        json.loads(row.missing_skills_json) if row.missing_skills_json else []
+    )
     posting = JobPosting(
         source=row.source,
         title=row.title,
@@ -56,6 +62,12 @@ def _to_record(row: JobRow) -> JobRecord:
         posting=posting,
         status=JobStatus(row.status),
         status_reason=row.status_reason,
+        cv_variant=row.cv_variant,
+        embed_score=row.embed_score,
+        match_score=row.match_score,
+        matched_skills=matched_skills,
+        missing_skills=missing_skills,
+        match_reason=row.match_reason,
         created_at=row.created_at,
         updated_at=row.updated_at,
         applied_at=row.applied_at,
@@ -167,3 +179,54 @@ class JobRepository:
                 select(JobRow.status, func.count(JobRow.id)).group_by(JobRow.status)
             ).all()
             return {JobStatus(status): int(count) for status, count in rows}
+
+    def companies_applied_since(self, *, days: int) -> set[str]:
+        """Return casefolded company names applied to within the last N days."""
+        if days <= 0:
+            return set()
+        cutoff = datetime.now(UTC) - timedelta(days=days)
+        with self._session_factory() as session:
+            stmt = select(JobRow.company).where(
+                JobRow.status == JobStatus.APPLIED.value,
+                JobRow.applied_at.is_not(None),
+                JobRow.applied_at >= cutoff,
+            )
+            return {name.casefold() for name in session.scalars(stmt).all()}
+
+    def update_posting_enrichment(self, job_id: int, posting: JobPosting) -> None:
+        """Persist extracted emails and work type on an existing job row."""
+        with self._session_factory() as session:
+            row = session.get(JobRow, job_id)
+            if row is None:
+                return
+            row.emails_json = json.dumps(posting.emails)
+            row.work_type = posting.work_type.value
+            row.updated_at = datetime.now(UTC)
+            session.commit()
+
+    def save_match_result(
+        self,
+        job_id: int,
+        *,
+        status: JobStatus,
+        cv_variant: str,
+        embed_score: float,
+        match_result: MatchResult | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """Persist embedding pre-score and optional LLM match verdict."""
+        with self._session_factory() as session:
+            row = session.get(JobRow, job_id)
+            if row is None:
+                return
+            row.status = status.value
+            row.status_reason = reason
+            row.cv_variant = cv_variant
+            row.embed_score = embed_score
+            if match_result is not None:
+                row.match_score = match_result.score
+                row.matched_skills_json = json.dumps(match_result.matched_skills)
+                row.missing_skills_json = json.dumps(match_result.missing_skills)
+                row.match_reason = match_result.reason
+            row.updated_at = datetime.now(UTC)
+            session.commit()
