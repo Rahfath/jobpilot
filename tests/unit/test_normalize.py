@@ -1,4 +1,5 @@
 """Unit tests for text normalization and dedupe key generation."""
+
 from __future__ import annotations
 
 from jobpilot.core.models import JobPosting

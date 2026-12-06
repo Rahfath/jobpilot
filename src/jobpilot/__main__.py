@@ -1,4 +1,5 @@
 """Entry point for `python -m jobpilot`."""
+
 from __future__ import annotations
 
 from jobpilot.cli.app import app

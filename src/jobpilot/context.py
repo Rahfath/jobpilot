@@ -1,5 +1,6 @@
 """Builds each service once, on first use. A command pays only for what it touches:
 `jobpilot status` never loads the embedding model or the AI client."""
+
 from __future__ import annotations
 
 from functools import cached_property
@@ -10,6 +11,7 @@ from jobpilot.infra.db import create_session_factory
 from jobpilot.infra.repository import JobRepository
 
 if TYPE_CHECKING:
+    from jobpilot.delivery.email_applier import EmailApplier
     from jobpilot.infra.llm import LLMClient
     from jobpilot.matching.embedder import Embedder
 
@@ -33,3 +35,10 @@ class AppContext:
 
         cfg = self.settings.matching
         return Embedder(cfg.embed_model, cfg.model_cache_dir, cfg.threads)
+
+    @cached_property
+    def applier(self) -> EmailApplier:
+        from jobpilot.delivery.email_applier import EmailApplier
+        from jobpilot.infra.mailer import Mailer
+
+        return EmailApplier(Mailer(self.settings.smtp), self.repo, self.settings.sending)

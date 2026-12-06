@@ -1,4 +1,5 @@
 """Domain models shared by every layer. Pure data: no I/O, no project imports."""
+
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -10,7 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 
 
 class WorkType(StrEnum):
-    ANY = "any"          # search setting only
+    ANY = "any"  # search setting only
     REMOTE = "remote"
     HYBRID = "hybrid"
     ONSITE = "onsite"
@@ -20,14 +21,14 @@ class WorkType(StrEnum):
 class JobStatus(StrEnum):
     NEW = "new"
     FILTERED_OUT = "filtered_out"  # failed a hard rule; the reason is stored
-    SCREENED = "screened"          # passed hard rules, waiting for matching
+    SCREENED = "screened"  # passed hard rules, waiting for matching
     LOW_MATCH = "low_match"
     MATCHED = "matched"
     DRAFTED = "drafted"
     APPROVED = "approved"
-    SENDING = "sending"            # set before the SMTP call; never retried automatically
+    SENDING = "sending"  # set before the SMTP call; never retried automatically
     APPLIED = "applied"
-    SKIPPED = "skipped"            # you chose not to apply
+    SKIPPED = "skipped"  # you chose not to apply
     FAILED = "failed"
 
 
@@ -100,6 +101,9 @@ class JobRecord(BaseModel):
     matched_skills: list[str] = Field(default_factory=list)
     missing_skills: list[str] = Field(default_factory=list)
     match_reason: str | None = None
+    draft: EmailDraft | None = None
+    my_status: str | None = None
+    notes: str | None = None
     created_at: datetime
     updated_at: datetime
     applied_at: datetime | None = None

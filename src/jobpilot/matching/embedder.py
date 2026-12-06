@@ -1,4 +1,5 @@
 """First-pass similarity on CPU: an ONNX model with no PyTorch, fine on 4 GB machines."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence

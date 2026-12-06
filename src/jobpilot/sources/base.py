@@ -1,4 +1,5 @@
 """Protocol for all job-board sources."""
+
 from __future__ import annotations
 
 from collections.abc import Iterator

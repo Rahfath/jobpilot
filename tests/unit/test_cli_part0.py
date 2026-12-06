@@ -1,4 +1,5 @@
 """CLI tests for Part 0 (`jobpilot init` and `jobpilot doctor`)."""
+
 from __future__ import annotations
 
 from pathlib import Path

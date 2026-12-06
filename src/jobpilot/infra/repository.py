@@ -1,16 +1,25 @@
 """Data access layer: all database queries live here and return domain records."""
+
 from __future__ import annotations
 
 import hashlib
 import json
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from jobpilot.core.models import JobPosting, JobRecord, JobStatus, MatchResult, WorkType
+from jobpilot.core.models import (
+    EmailDraft,
+    JobPosting,
+    JobRecord,
+    JobStatus,
+    MatchResult,
+    WorkType,
+)
 from jobpilot.infra.tables import JobRow
 
 
@@ -56,6 +65,14 @@ def _to_record(row: JobRow) -> JobRecord:
         date_posted=row.date_posted,
         work_type=WorkType(row.work_type),
     )
+    draft: EmailDraft | None = None
+    if row.draft_to and row.draft_subject and row.draft_body and row.draft_attachment:
+        draft = EmailDraft(
+            to=row.draft_to,
+            subject=row.draft_subject,
+            body=row.draft_body,
+            attachment=Path(row.draft_attachment),
+        )
     return JobRecord(
         id=row.id,
         dedupe_key=row.dedupe_key,
@@ -68,6 +85,9 @@ def _to_record(row: JobRow) -> JobRecord:
         matched_skills=matched_skills,
         missing_skills=missing_skills,
         match_reason=row.match_reason,
+        draft=draft,
+        my_status=row.my_status,
+        notes=row.notes,
         created_at=row.created_at,
         updated_at=row.updated_at,
         applied_at=row.applied_at,
@@ -230,3 +250,105 @@ class JobRepository:
                 row.match_reason = match_result.reason
             row.updated_at = datetime.now(UTC)
             session.commit()
+
+    def save_draft(
+        self,
+        job_id: int,
+        draft: EmailDraft,
+        *,
+        status: JobStatus = JobStatus.DRAFTED,
+    ) -> None:
+        """Persist a drafted application email and update job status."""
+        with self._session_factory() as session:
+            row = session.get(JobRow, job_id)
+            if row is None:
+                return
+            row.draft_to = draft.to
+            row.draft_subject = draft.subject
+            row.draft_body = draft.body
+            row.draft_attachment = str(draft.attachment)
+            row.status = status.value
+            row.status_reason = None
+            row.updated_at = datetime.now(UTC)
+            session.commit()
+
+    def update_draft(self, job_id: int, *, subject: str, body: str) -> None:
+        """Update subject and body after manual editing during review."""
+        with self._session_factory() as session:
+            row = session.get(JobRow, job_id)
+            if row is None:
+                return
+            row.draft_subject = subject
+            row.draft_body = body
+            row.updated_at = datetime.now(UTC)
+            session.commit()
+
+    def list_approved(self, limit: int | None = None) -> list[JobRecord]:
+        """Return approved jobs that have a complete email draft."""
+        with self._session_factory() as session:
+            stmt = (
+                select(JobRow)
+                .where(
+                    JobRow.status == JobStatus.APPROVED.value,
+                    JobRow.draft_to.is_not(None),
+                    JobRow.draft_subject.is_not(None),
+                    JobRow.draft_body.is_not(None),
+                    JobRow.draft_attachment.is_not(None),
+                )
+                .order_by(JobRow.id.asc())
+            )
+            if limit is not None:
+                stmt = stmt.limit(limit)
+            return [_to_record(row) for row in session.scalars(stmt).all()]
+
+    def count_applied_since(self, *, hours: int) -> int:
+        """Count applications sent within the rolling N-hour window."""
+        cutoff = datetime.now(UTC) - timedelta(hours=hours)
+        with self._session_factory() as session:
+            stmt = select(func.count(JobRow.id)).where(
+                JobRow.status == JobStatus.APPLIED.value,
+                JobRow.applied_at.is_not(None),
+                JobRow.applied_at >= cutoff,
+            )
+            return int(session.scalar(stmt) or 0)
+
+    def mark_applied(self, job_id: int) -> None:
+        """Mark a job as applied with the current UTC timestamp."""
+        now = datetime.now(UTC)
+        with self._session_factory() as session:
+            row = session.get(JobRow, job_id)
+            if row is None:
+                return
+            row.status = JobStatus.APPLIED.value
+            row.status_reason = None
+            row.applied_at = now
+            row.updated_at = now
+            session.commit()
+
+    def list_all(self) -> list[JobRecord]:
+        """Return all job records ordered by newest first."""
+        with self._session_factory() as session:
+            stmt = select(JobRow).order_by(JobRow.id.desc())
+            return [_to_record(row) for row in session.scalars(stmt).all()]
+
+    def update_user_notes(
+        self,
+        updates: dict[int, tuple[str | None, str | None]],
+    ) -> int:
+        """Persist My status and Notes read back from applications.xlsx."""
+        if not updates:
+            return 0
+        changed = 0
+        now = datetime.now(UTC)
+        with self._session_factory() as session:
+            for job_id, (my_status, notes) in updates.items():
+                row = session.get(JobRow, job_id)
+                if row is None:
+                    continue
+                if row.my_status != my_status or row.notes != notes:
+                    row.my_status = my_status
+                    row.notes = notes
+                    row.updated_at = now
+                    changed += 1
+            session.commit()
+        return changed

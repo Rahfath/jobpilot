@@ -1,4 +1,5 @@
 """Main Typer application for jobpilot."""
+
 from __future__ import annotations
 
 import shutil
@@ -8,11 +9,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
+import click
 import typer
+from filelock import FileLock, Timeout
 from openai import OpenAI
 from rich.console import Console
+from rich.panel import Panel
+from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
+from jobpilot.cli.wizard import (
+    default_answers,
+    load_last_run,
+    prompt_run_answers,
+    save_last_run,
+)
 from jobpilot.context import AppContext
 from jobpilot.core.config import Settings, load_profile, load_settings
 from jobpilot.core.errors import ConfigError, ProfileError
@@ -349,6 +360,7 @@ def status(
     app_ctx = AppContext(settings)
 
     counts = app_ctx.repo.count_by_status()
+    sent_24h = app_ctx.repo.count_applied_since(hours=24)
     summary = Table(title="jobpilot status")
     summary.add_column("Status", style="cyan")
     summary.add_column("Count", justify="right", style="green")
@@ -358,7 +370,24 @@ def status(
             summary.add_row(st.value, str(count))
     if not counts:
         summary.add_row("(empty)", "0")
+    summary.add_row("Sent (last 24h)", f"{sent_24h} / {settings.sending.daily_cap}")
     console.print(summary)
+
+    failed_jobs = app_ctx.repo.list_by_status(JobStatus.FAILED, limit=limit)
+    if failed_jobs:
+        fail_table = Table(title=f"Recent failures (showing up to {limit})")
+        fail_table.add_column("ID", justify="right", style="dim")
+        fail_table.add_column("Company")
+        fail_table.add_column("Title")
+        fail_table.add_column("Error", style="red")
+        for job in failed_jobs:
+            fail_table.add_row(
+                str(job.id),
+                job.posting.company,
+                job.posting.title,
+                job.status_reason or "-",
+            )
+        console.print(fail_table)
 
     rejected = app_ctx.repo.list_by_status(JobStatus.FILTERED_OUT, limit=limit)
     if rejected:
@@ -375,6 +404,246 @@ def status(
                 job.status_reason or "-",
             )
         console.print(rej_table)
+
+
+def _interactive_review(app_ctx: AppContext) -> tuple[int, int]:
+    jobs = app_ctx.repo.list_by_status(JobStatus.DRAFTED)
+    if not jobs:
+        console.print("[yellow]No drafted applications waiting for review.[/yellow]")
+        return 0, 0
+
+    approved = 0
+    skipped = 0
+    for idx, job in enumerate(jobs, start=1):
+        if job.draft is None:
+            continue
+        subject = job.draft.subject
+        body = job.draft.body
+        while True:
+            header = (
+                f"[bold]To:[/bold] {job.draft.to}\n"
+                f"[bold]Subject:[/bold] {subject}\n"
+                f"[bold]Attachment:[/bold] {job.draft.attachment.name}\n"
+                f"[bold]Score:[/bold] {job.match_score or '-'} | "
+                f"[bold]Variant:[/bold] {job.cv_variant or '-'}\n\n"
+                f"{body}"
+            )
+            console.print(
+                Panel(
+                    header,
+                    title=f"[{idx}/{len(jobs)}] {job.posting.title} @ {job.posting.company}",
+                    border_style="cyan",
+                )
+            )
+            choice = (
+                typer.prompt("[a]pprove / [e]dit / [s]kip / [q]uit", default="a").strip().lower()
+            )
+            if choice in {"a", "approve"}:
+                app_ctx.repo.set_status(job.id, JobStatus.APPROVED)
+                approved += 1
+                break
+            if choice in {"e", "edit"}:
+                edited = click.edit(f"Subject: {subject}\n\n{body}")
+                if edited is not None:
+                    lines = edited.splitlines()
+                    if lines and lines[0].lower().startswith("subject:"):
+                        subject = lines[0].split(":", 1)[1].strip() or subject
+                        body = "\n".join(lines[1:]).lstrip("\n")
+                    else:
+                        body = edited.strip()
+                    app_ctx.repo.update_draft(job.id, subject=subject, body=body)
+                continue
+            if choice in {"s", "skip"}:
+                app_ctx.repo.set_status(job.id, JobStatus.SKIPPED, reason="skipped in review")
+                skipped += 1
+                break
+            if choice in {"q", "quit"}:
+                console.print(
+                    f"Review paused. Approved: [green]{approved}[/green], "
+                    f"Skipped: [yellow]{skipped}[/yellow]."
+                )
+                return approved, skipped
+            console.print("[red]Invalid choice. Enter a, e, s, or q.[/red]")
+
+    console.print(
+        f"Review complete. Approved: [green]{approved}[/green], "
+        f"Skipped: [yellow]{skipped}[/yellow]."
+    )
+    return approved, skipped
+
+
+@app.command()
+def review(ctx: typer.Context) -> None:
+    """Draft emails for matched jobs, then approve, edit, skip, or quit interactively."""
+    profile_name = _get_profile(ctx)
+    settings = load_settings()
+    setup_logging(settings.logs_dir)
+    app_ctx = AppContext(settings)
+
+    draft_report = Pipeline(app_ctx).draft(profile_name=profile_name)
+    if draft_report.drafted or draft_report.auto_approved or draft_report.failed:
+        console.print(
+            f"Drafted: [cyan]{draft_report.drafted}[/cyan] | "
+            f"Auto-approved: [green]{draft_report.auto_approved}[/green] | "
+            f"Failed: [red]{draft_report.failed}[/red]"
+        )
+
+    _interactive_review(app_ctx)
+
+
+@app.command()
+def send(
+    live: Annotated[
+        bool,
+        typer.Option("--live", help="Actually send emails via SMTP (default is dry-run)."),
+    ] = False,
+    max_count: Annotated[
+        int | None,
+        typer.Option("--max", min=1, help="Maximum number of approved emails to send."),
+    ] = None,
+) -> None:
+    """Preview or send approved applications within the rolling 24h daily cap."""
+    settings = load_settings()
+    setup_logging(settings.logs_dir)
+    app_ctx = AppContext(settings)
+
+    effective_live = live or (not settings.sending.dry_run)
+    report = Pipeline(app_ctx).send(live=effective_live, max_count=max_count)
+
+    table = Table(title="jobpilot send")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="green")
+    table.add_row("Mode", "[red]LIVE[/red]" if effective_live else "[yellow]DRY-RUN[/yellow]")
+    table.add_row("Previewed", str(report.previewed))
+    table.add_row("Sent", str(report.sent))
+    table.add_row("Failed", str(report.failed))
+    console.print(table)
+
+
+@app.command()
+def export() -> None:
+    """Sync edits from applications.xlsx and rebuild the Excel tracker."""
+    settings = load_settings()
+    setup_logging(settings.logs_dir)
+    app_ctx = AppContext(settings)
+
+    result = Pipeline(app_ctx).export()
+    if result.fallback_used:
+        console.print(
+            f"[yellow]Warning: target file was locked; wrote {result.path} instead.[/yellow]"
+        )
+
+    table = Table(title="jobpilot export")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="green")
+    table.add_row("File", str(result.path))
+    table.add_row("Synced edits", str(result.synced_edits))
+    for sheet, count in result.sheet_counts.items():
+        table.add_row(f"Sheet: {sheet}", str(count))
+    console.print(table)
+
+
+@app.command()
+def run(
+    ctx: typer.Context,
+    last: Annotated[
+        bool,
+        typer.Option("--last", help="Reuse answers from the previous run."),
+    ] = False,
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", "-y", help="Non-interactive mode for scheduled runs."),
+    ] = False,
+    live: Annotated[
+        bool,
+        typer.Option("--live", help="Actually send approved emails via SMTP."),
+    ] = False,
+    max_count: Annotated[
+        int | None,
+        typer.Option("--max", min=1, help="Maximum number of approved emails to send."),
+    ] = None,
+) -> None:
+    """Run the full pipeline: discover -> filter -> match -> draft -> review -> send -> export."""
+    profile_name = _get_profile(ctx)
+    settings = load_settings()
+    setup_logging(settings.logs_dir)
+
+    lock_path = Path("data/jobpilot.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = FileLock(str(lock_path), timeout=0)
+    try:
+        with lock:
+            defaults = load_last_run() or default_answers(settings)
+            if last:
+                answers = defaults
+            elif yes:
+                answers = default_answers(settings)
+            else:
+                answers = prompt_run_answers(defaults)
+                save_last_run(answers)
+
+            criteria = answers.to_criteria(settings.search.results_per_keyword)
+            app_ctx = AppContext(settings)
+            pipeline = Pipeline(app_ctx)
+
+            with Progress(
+                SpinnerColumn(),
+                TextColumn("[progress.description]{task.description}"),
+                console=console,
+            ) as progress:
+                task = progress.add_task("Discovering jobs...", total=None)
+                added = pipeline.discover(criteria)
+
+                progress.update(task, description="Filtering postings...")
+                screen_report = pipeline.screen(criteria)
+
+                progress.update(task, description="Matching against CVs...")
+                match_report = pipeline.match(
+                    profile_name=profile_name,
+                    min_llm_score=answers.min_llm_score,
+                )
+
+                progress.update(task, description="Drafting application emails...")
+                draft_report = pipeline.draft(profile_name=profile_name)
+
+            if not yes and settings.sending.require_review:
+                _interactive_review(app_ctx)
+
+            effective_live = live or (not settings.sending.dry_run)
+            send_report = pipeline.send(live=effective_live, max_count=max_count)
+            export_result = pipeline.export()
+
+            summary_lines = [
+                f"[bold]Discovered:[/bold] {added} new",
+                (
+                    f"[bold]Screened:[/bold] {screen_report.screened} kept, "
+                    f"{screen_report.filtered_out} filtered out"
+                ),
+                (
+                    f"[bold]Matched:[/bold] {len(match_report.matched)} matched "
+                    f"({match_report.pre_filtered} below embed threshold)"
+                ),
+                (
+                    f"[bold]Drafted:[/bold] {draft_report.drafted} drafted, "
+                    f"{draft_report.auto_approved} auto-approved"
+                ),
+                (
+                    f"[bold]Send ({'LIVE' if effective_live else 'DRY-RUN'}):[/bold] "
+                    f"{send_report.sent} sent, {send_report.previewed} previewed, "
+                    f"{send_report.failed} failed"
+                ),
+                f"[bold]Exported:[/bold] {export_result.path}",
+            ]
+            console.print(
+                Panel(
+                    "\n".join(summary_lines),
+                    title=f"jobpilot run complete (profile: {profile_name})",
+                    border_style="green",
+                )
+            )
+    except Timeout as exc:
+        console.print("[red]Another jobpilot run is already in progress.[/red]")
+        raise typer.Exit(code=1) from exc
 
 
 def _check_llm(settings: Settings, record: Callable[[str, str, str], None]) -> None:

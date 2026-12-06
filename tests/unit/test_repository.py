@@ -1,4 +1,5 @@
 """Unit tests for SQLite WAL database and JobRepository."""
+
 from __future__ import annotations
 
 from pathlib import Path

@@ -1,4 +1,5 @@
 """Application configuration loaded from config.yaml and .env, with secrets masked."""
+
 from __future__ import annotations
 
 from contextvars import ContextVar

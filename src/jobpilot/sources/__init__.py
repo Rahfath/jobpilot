@@ -1,4 +1,5 @@
 """Job source registry."""
+
 from __future__ import annotations
 
 from jobpilot.core.config import SourcesSettings

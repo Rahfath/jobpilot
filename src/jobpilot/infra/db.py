@@ -1,4 +1,5 @@
 """Database engine, SQLite WAL configuration, and session factory."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -17,6 +18,12 @@ _EXTRA_JOB_COLUMNS: tuple[tuple[str, str], ...] = (
     ("matched_skills_json", "TEXT"),
     ("missing_skills_json", "TEXT"),
     ("match_reason", "TEXT"),
+    ("draft_to", "VARCHAR(255)"),
+    ("draft_subject", "VARCHAR(512)"),
+    ("draft_body", "TEXT"),
+    ("draft_attachment", "VARCHAR(512)"),
+    ("my_status", "VARCHAR(128)"),
+    ("notes", "TEXT"),
 )
 
 

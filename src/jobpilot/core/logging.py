@@ -1,4 +1,5 @@
 """Logging setup: Rich console output plus a rotating file in data/logs/."""
+
 from __future__ import annotations
 
 import logging

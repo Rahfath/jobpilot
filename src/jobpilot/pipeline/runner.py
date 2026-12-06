@@ -1,5 +1,6 @@
 """Runs the stages in order. Each stage reads jobs in one status and writes the next,
 so any stage can run alone (`jobpilot match`) or resume after a crash."""
+
 from __future__ import annotations
 
 import logging
@@ -8,9 +9,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from jobpilot.compose.writer import DraftWriter
 from jobpilot.context import AppContext
 from jobpilot.core.config import load_profile
 from jobpilot.core.models import JobPosting, JobRecord, JobStatus, SearchCriteria
+from jobpilot.delivery.email_applier import SendReport
+from jobpilot.export.excel import ExportResult, export_applications
 from jobpilot.matching.embedder import best_resume
 from jobpilot.matching.resumes import load_resumes
 from jobpilot.matching.scorer import MatchScorer
@@ -33,6 +37,13 @@ class MatchReport:
     pre_filtered: int
     llm_scored: int
     matched: list[JobRecord]
+
+
+@dataclass(frozen=True)
+class DraftReport:
+    drafted: int
+    auto_approved: int
+    failed: int
 
 
 class Pipeline:
@@ -74,13 +85,19 @@ class Pipeline:
                 screened += 1
         return ScreenReport(screened=screened, filtered_out=filtered_out)
 
-    def match(self, profile_name: str = "default") -> MatchReport:
+    def match(
+        self,
+        profile_name: str = "default",
+        *,
+        min_llm_score: int | None = None,
+    ) -> MatchReport:
         """Pre-score SCREENED jobs with embeddings, then score top candidates with the LLM."""
         jobs = self._repo.list_by_status(JobStatus.SCREENED)
         if not jobs:
             return MatchReport(pre_filtered=0, llm_scored=0, matched=[])
 
         cfg = self._ctx.settings.matching
+        score_threshold = min_llm_score if min_llm_score is not None else cfg.min_llm_score
         profile = load_profile(profile_name, self._ctx.settings.profiles_dir)
         variants = load_resumes(
             profile_name,
@@ -129,7 +146,7 @@ class Pipeline:
                 continue
 
             llm_scored += 1
-            is_match = verdict.decision == "apply" and verdict.score >= cfg.min_llm_score
+            is_match = verdict.decision == "apply" and verdict.score >= score_threshold
             new_status = JobStatus.MATCHED if is_match else JobStatus.LOW_MATCH
             self._repo.save_match_result(
                 job.id,
@@ -151,3 +168,53 @@ class Pipeline:
             llm_scored=llm_scored,
             matched=matched_records,
         )
+
+    def draft(self, profile_name: str = "default") -> DraftReport:
+        """Generate email drafts for MATCHED jobs; auto-approve if score meets threshold."""
+        jobs = self._repo.list_by_status(JobStatus.MATCHED)
+        if not jobs:
+            return DraftReport(drafted=0, auto_approved=0, failed=0)
+
+        profile = load_profile(profile_name, self._ctx.settings.profiles_dir)
+        variants = load_resumes(
+            profile_name,
+            self._ctx.settings.profiles_dir,
+            profile,
+            self._ctx.embedder,
+        )
+        by_name = {v.name: v for v in variants}
+        fallback = variants[0]
+
+        writer = DraftWriter(self._ctx.llm)
+        threshold = self._ctx.settings.sending.auto_approve_min_score
+        drafted = 0
+        auto_approved = 0
+        failed = 0
+
+        for job in jobs:
+            variant = by_name.get(job.cv_variant or "", fallback)
+            try:
+                email_draft = writer.draft(job, profile, variant.text, variant.path)
+            except Exception as exc:
+                log.exception("Drafting failed for job %d (%s)", job.id, job.posting.title)
+                self._repo.set_status(job.id, JobStatus.FAILED, reason=f"Draft error: {exc}")
+                failed += 1
+                continue
+
+            approve = threshold is not None and (job.match_score or 0) >= threshold
+            status = JobStatus.APPROVED if approve else JobStatus.DRAFTED
+            self._repo.save_draft(job.id, email_draft, status=status)
+            if approve:
+                auto_approved += 1
+            else:
+                drafted += 1
+
+        return DraftReport(drafted=drafted, auto_approved=auto_approved, failed=failed)
+
+    def send(self, *, live: bool, max_count: int | None = None) -> SendReport:
+        """Send or dry-run preview approved applications."""
+        return self._ctx.applier.send_approved(live=live, max_count=max_count)
+
+    def export(self) -> ExportResult:
+        """Sync user edits from Excel and rebuild applications.xlsx."""
+        return export_applications(self._repo, self._ctx.settings.export.xlsx_path)

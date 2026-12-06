@@ -1,4 +1,5 @@
 """Hard rules that run before any AI call, cheapest first, so most jobs exit early."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -28,8 +29,7 @@ def build_rules(
             return "company is blacklisted"
         if company in recent_cf:
             return (
-                f"applied to {job.company} in the last "
-                f"{cfg.skip_company_applied_within_days} days"
+                f"applied to {job.company} in the last {cfg.skip_company_applied_within_days} days"
             )
         return None
 
@@ -42,9 +42,7 @@ def build_rules(
         if criteria.work_type == WorkType.ANY:
             return None
         actual = (
-            cfg.treat_unknown_work_type_as
-            if job.work_type == WorkType.UNKNOWN
-            else job.work_type
+            cfg.treat_unknown_work_type_as if job.work_type == WorkType.UNKNOWN else job.work_type
         )
         return None if actual == criteria.work_type else f"work type is {actual}"
 

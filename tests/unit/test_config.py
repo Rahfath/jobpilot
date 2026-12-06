@@ -1,4 +1,5 @@
 """Unit tests for configuration and profile loading."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,11 +14,7 @@ from jobpilot.core.models import WorkType
 def test_load_settings_from_yaml_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config_file = tmp_path / "config.yaml"
     config_file.write_text(
-        "search:\n"
-        "  country: germany\n"
-        "  work_type: remote\n"
-        "llm:\n"
-        "  model: gpt-4o-mini\n",
+        "search:\n  country: germany\n  work_type: remote\nllm:\n  model: gpt-4o-mini\n",
         encoding="utf-8",
     )
     env_file = tmp_path / ".env"
@@ -48,9 +45,7 @@ def test_load_profile_valid_and_missing(tmp_path: Path) -> None:
     default_dir = profiles_dir / "default"
     default_dir.mkdir(parents=True)
     (default_dir / "profile.yaml").write_text(
-        "name: Jane Doe\n"
-        "resumes:\n"
-        "  web: cv_web.pdf\n",
+        "name: Jane Doe\nresumes:\n  web: cv_web.pdf\n",
         encoding="utf-8",
     )
 

@@ -1,5 +1,6 @@
 """Boards covered by python-jobspy. LinkedIn is left out of the default sites:
 its User Agreement forbids automated access."""
+
 from __future__ import annotations
 
 import logging

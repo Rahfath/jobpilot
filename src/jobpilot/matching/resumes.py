@@ -1,4 +1,5 @@
 """Loads CV variants with pypdf and caches their extracted text and embedding vectors."""
+
 from __future__ import annotations
 
 import hashlib

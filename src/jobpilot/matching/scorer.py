@@ -1,4 +1,5 @@
 """Second-pass matching: the LLM reads the full posting and the CV variant the embedder picked."""
+
 from __future__ import annotations
 
 from jobpilot.core.models import JobPosting, MatchResult

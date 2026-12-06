@@ -1,4 +1,5 @@
 """Unit tests for JobSpySource row mapping and error isolation."""
+
 from __future__ import annotations
 
 from datetime import datetime

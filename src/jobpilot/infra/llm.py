@@ -1,5 +1,6 @@
 """One client for any OpenAI-compatible endpoint: Gemini, Groq, OpenAI, OpenRouter or Ollama.
 Changing provider means changing base_url and model in config.yaml, nothing else."""
+
 from __future__ import annotations
 
 import json

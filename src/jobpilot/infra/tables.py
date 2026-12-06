@@ -1,4 +1,5 @@
 """SQLAlchemy ORM table definitions."""
+
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
@@ -43,6 +44,12 @@ class JobRow(Base):
     matched_skills_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     missing_skills_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     match_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    draft_to: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    draft_subject: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    draft_body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    draft_attachment: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    my_status: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )

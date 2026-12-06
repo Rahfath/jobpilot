@@ -1,6 +1,6 @@
 # jobpilot
 
-A local Python CLI tool that discovers job postings accepting email applications, scores them against your CV variants, drafts tailored emails, and sends them after your approval while tracking everything in SQLite and Excel.
+A local Python CLI tool that discovers job postings accepting email applications, scores them against your CV variants, drafts tailored emails, and sends them after your approval while tracking everything in SQLite.
 
 ## Design principles
 
@@ -28,11 +28,32 @@ uv run jobpilot doctor
 
 > **Note:** On Windows if `uv` is not on your `PATH`, prefix commands with `python -m uv` (e.g., `python -m uv run jobpilot doctor`).
 
-## Configuration
+## Usage
 
-- **`config.yaml`**: Search defaults, job boards, filters, matching thresholds, LLM provider (`base_url`, `model`), sending limits, and export path. Copied from [config.example.yaml](config.example.yaml).
-- **`.env`**: Secrets (`JOBPILOT_LLM__API_KEY`, `JOBPILOT_SMTP__USER`, `JOBPILOT_SMTP__APP_PASSWORD`). Copied from [.env.example](.env.example). Environment variables override `config.yaml`.
-- **`profiles/<name>/profile.yaml`**: Candidate contact info, email signature, salary policy, and CV variant PDFs. Use `--profile <name>` on any command to switch profiles.
+Run the pipeline stages in order (or re-run any stage on its own). Pass `--profile <name>` before any subcommand to use a different folder under `profiles/`.
+
+```bash
+# 1. Check setup, CV PDFs, LLM API, and SMTP login
+uv run jobpilot doctor
+
+# 2. Discover new postings and store unseen ones in SQLite
+uv run jobpilot discover -k "web developer" -k "IT support" --country qatar --work-type any --days 7
+
+# 3. Filter out unusable postings and score candidates against your CVs
+uv run jobpilot match
+
+# 4. Generate tailored email drafts and review each one ([a]pprove / [e]dit / [s]kip / [q]uit)
+uv run jobpilot review
+
+# 5. Preview what would be sent (dry-run by default)
+uv run jobpilot send
+
+# 6. Send approved emails live (up to --max N and within sending.daily_cap)
+uv run jobpilot send --live --max 5
+
+# Check counts per stage and filter rejection reasons
+uv run jobpilot status
+```
 
 ## Commands
 
@@ -40,12 +61,20 @@ uv run jobpilot doctor
 | --- | --- | --- |
 | `jobpilot init` | Ready | Creates `config.yaml`, `.env`, `profiles/default/`, and initializes `data/jobpilot.db` |
 | `jobpilot doctor` | Ready | Checks config, SQLite WAL mode, profile & CV PDFs, LLM API, and SMTP login |
-| `jobpilot discover` | Planned (Part 1) | Fetches and stores new job postings |
-| `jobpilot match` | Planned (Part 3) | Screens and scores stored jobs against your CVs |
-| `jobpilot review` | Planned (Part 4) | Approve, edit, or skip drafted emails |
-| `jobpilot send` | Planned (Part 5) | Preview or send approved applications |
-| `jobpilot status` / `export` | Planned (Part 6) | View pipeline counts and export `applications.xlsx` |
+| `jobpilot discover` | Ready | Fetches and stores unseen job postings (`-k/--keyword`, `--country`, `--work-type`, `--days`, `--results`) |
+| `jobpilot match` | Ready | Runs hard filters, CPU embeddings, and LLM scoring against your CVs |
+| `jobpilot review` | Ready | Drafts emails for matched jobs and lets you approve, edit, skip, or quit |
+| `jobpilot send` | Ready | Previews approved emails by default; use `--live` and `--max N` to send via SMTP |
+| `jobpilot status` | Ready | Shows job counts per status and recent filter rejection reasons |
+| `jobpilot export` | Planned (Part 6) | Exports and syncs `data/applications.xlsx` |
 | `jobpilot run` | Planned (Part 7) | Interactive or scheduled end-to-end pipeline run |
+
+## Configuration
+
+- **`config.yaml`**: Search defaults, job boards, filters, matching thresholds, LLM provider (`base_url`, `model`), sending limits (`dry_run`, `daily_cap`, `delay_seconds`, `auto_approve_min_score`), and export path. Copied from [config.example.yaml](config.example.yaml).
+- **`.env`**: Secrets (`JOBPILOT_LLM__API_KEY`, `JOBPILOT_SMTP__USER`, `JOBPILOT_SMTP__APP_PASSWORD`). Copied from [.env.example](.env.example). Environment variables override `config.yaml`.
+- **`profiles/<name>/profile.yaml`**: Candidate contact info, email signature, salary policy, and CV variant PDFs.
+- **Logs**: Written to `data/logs/jobpilot.log` (5 × 1 MB rotating files).
 
 ## Development
 

@@ -1,4 +1,5 @@
 """Pulls apply-by-email addresses and the work arrangement out of posting text."""
+
 from __future__ import annotations
 
 import re

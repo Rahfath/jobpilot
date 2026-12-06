@@ -1,4 +1,5 @@
 """Text normalization and deterministic deduplication keys."""
+
 from __future__ import annotations
 
 import hashlib
