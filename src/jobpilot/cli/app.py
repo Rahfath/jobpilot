@@ -6,6 +6,7 @@ import smtplib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated
 
 import typer
 from openai import OpenAI
@@ -16,6 +17,8 @@ from jobpilot.context import AppContext
 from jobpilot.core.config import Settings, load_profile, load_settings
 from jobpilot.core.errors import ConfigError, ProfileError
 from jobpilot.core.logging import setup_logging
+from jobpilot.core.models import SearchCriteria, WorkType
+from jobpilot.pipeline.runner import Pipeline
 
 app = typer.Typer(
     name="jobpilot",
@@ -219,6 +222,66 @@ def doctor(ctx: typer.Context) -> None:
     console.print(table)
     if has_failure:
         raise typer.Exit(code=1)
+
+
+@app.command()
+def discover(
+    keyword: Annotated[
+        list[str] | None,
+        typer.Option("--keyword", "-k", help="Search keyword (repeatable)."),
+    ] = None,
+    country: Annotated[
+        str | None,
+        typer.Option("--country", help="Country filter (use 'worldwide' for no country filter)."),
+    ] = None,
+    work_type: Annotated[
+        WorkType | None,
+        typer.Option("--work-type", help="Work arrangement: any, remote, hybrid, onsite."),
+    ] = None,
+    days: Annotated[
+        int | None,
+        typer.Option("--days", min=1, max=60, help="Only postings from the last N days."),
+    ] = None,
+    results: Annotated[
+        int | None,
+        typer.Option("--results", min=1, max=500, help="Max results per keyword."),
+    ] = None,
+) -> None:
+    """Fetch postings from configured job boards and store unseen ones."""
+    settings = load_settings()
+    setup_logging(settings.logs_dir)
+
+    resolved_country: str | None
+    if country is None:
+        resolved_country = settings.search.country
+    elif country.strip().casefold() in {"", "worldwide", "all", "none"}:
+        resolved_country = None
+    else:
+        resolved_country = country.strip()
+
+    criteria = SearchCriteria(
+        keywords=keyword or settings.search.keywords,
+        country=resolved_country,
+        work_type=work_type or settings.search.work_type,
+        posted_within_days=days or settings.search.posted_within_days,
+        results_per_keyword=results or settings.search.results_per_keyword,
+    )
+
+    app_ctx = AppContext(settings)
+    added = Pipeline(app_ctx).discover(criteria)
+    counts = app_ctx.repo.count_by_status()
+    total = sum(counts.values())
+
+    table = Table(title="jobpilot discover")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="green")
+    table.add_row("Keywords", ", ".join(criteria.keywords))
+    table.add_row("Country", criteria.country or "worldwide")
+    table.add_row("Work type", criteria.work_type.value)
+    table.add_row("Posted within", f"{criteria.posted_within_days} day(s)")
+    table.add_row("New jobs added", str(added))
+    table.add_row("Total jobs in DB", str(total))
+    console.print(table)
 
 
 def _check_llm(settings: Settings, record: Callable[[str, str, str], None]) -> None:
