@@ -1,0 +1,47 @@
+[project]
+name = "jobpilot"
+version = "0.1.0"
+description = "Local CLI tool that discovers email-apply jobs, scores them against CVs, drafts tailored emails, and tracks applications."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "openai>=1.60.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "pyyaml>=6.0.2",
+    "rich>=13.9.0",
+    "sqlalchemy>=2.0.36",
+    "typer>=0.15.0",
+]
+
+[project.scripts]
+jobpilot = "jobpilot.cli.app:app"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.14.0",
+    "pytest>=8.3.0",
+    "ruff>=0.9.0",
+    "types-pyyaml>=6.0.12.20241230",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+packages = ["jobpilot"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

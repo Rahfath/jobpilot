@@ -1,0 +1,40 @@
+search:                         # defaults for the questions; `run --last` reuses your last answers
+  keywords: [web developer, digital marketing]
+  country: qatar                # null = worldwide
+  work_type: any                # any | remote | hybrid | onsite
+  posted_within_days: 7
+  results_per_keyword: 50
+
+sources:
+  jobspy:
+    sites: [indeed, google, bayt]   # linkedin left out on purpose (User Agreement)
+
+filters:
+  company_blacklist: []
+  exclude_title_words: [intern, driver, nurse]
+  treat_unknown_work_type_as: onsite
+  skip_company_applied_within_days: 30
+
+matching:
+  embed_model: BAAI/bge-small-en-v1.5
+  threads: 2                    # keep low on small machines
+  embed_threshold: 0.55         # tune after a week of dry runs
+  min_llm_score: 70
+  max_llm_calls_per_run: 40     # caps cost and run time
+
+llm:                            # any OpenAI-compatible endpoint
+  base_url: https://generativelanguage.googleapis.com/v1beta/openai/
+  model: gemini-2.5-flash       # check the provider's current model name
+  temperature: 0.2
+  timeout_seconds: 60
+  # Local alternative: base_url http://localhost:11434/v1, model qwen2.5:7b
+
+sending:
+  dry_run: true                 # real sending needs --live or false here
+  require_review: true
+  auto_approve_min_score: null  # e.g. 85 for unattended runs
+  daily_cap: 15
+  delay_seconds: [90, 240]      # random gap between emails
+
+export:
+  xlsx_path: data/applications.xlsx
