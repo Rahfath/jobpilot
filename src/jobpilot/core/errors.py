@@ -17,3 +17,7 @@ class DatabaseError(JobpilotError):
 
 class ProfileError(JobpilotError):
     """Raised when a candidate profile cannot be loaded or validated."""
+
+
+class PortalError(JobpilotError):
+    """A portal (ATS) form could not be filled or submitted."""

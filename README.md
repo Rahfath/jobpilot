@@ -2,6 +2,20 @@
 
 A local Python CLI tool that discovers job postings accepting email applications, scores them against your CV variants, drafts tailored emails, and sends them after your approval while tracking everything in SQLite.
 
+## How it works
+
+One pipeline of stages around a SQLite database. Each stage reads jobs in one status and writes the next,
+so any stage can run alone or resume after a crash.
+
+```text
+discover -> filter -> match -> draft -> review -> send -> export
+ JobSpy +   hard      embeddings  LLM     you      SMTP    applications.xlsx
+ HTML       rules     + LLM score email   approve  (capped)
+```
+
+Hard rules and embeddings remove most jobs before any paid AI call. Jobs with no email can go through
+`jobpilot portal` instead of `send`.
+
 ## Design principles
 
 - **Light by default:** No browser and no PyTorch in the default install; heavy dependencies load only when needed.
@@ -30,7 +44,13 @@ uv run jobpilot doctor
 
 ## Usage
 
-Run the pipeline stages in order (or re-run any stage on its own). Pass `--profile <name>` before any subcommand to use a different folder under `profiles/`.
+The quickest way is one command that asks for country, work type, keywords, days and minimum score:
+
+```bash
+uv run jobpilot run
+```
+
+Or run the pipeline stages in order (or re-run any stage on its own). Pass `--profile <name>` before any subcommand to use a different folder under `profiles/`.
 
 ```bash
 # 1. Check setup, CV PDFs, LLM API, and SMTP login
@@ -57,17 +77,77 @@ uv run jobpilot status
 
 ## Commands
 
-| Command | Status | Description |
-| --- | --- | --- |
-| `jobpilot init` | Ready | Creates `config.yaml`, `.env`, `profiles/default/`, and initializes `data/jobpilot.db` |
-| `jobpilot doctor` | Ready | Checks config, SQLite WAL mode, profile & CV PDFs, LLM API, and SMTP login |
-| `jobpilot discover` | Ready | Fetches and stores unseen job postings (`-k/--keyword`, `--country`, `--work-type`, `--days`, `--results`) |
-| `jobpilot match` | Ready | Runs hard filters, CPU embeddings, and LLM scoring against your CVs |
-| `jobpilot review` | Ready | Drafts emails for matched jobs and lets you approve, edit, skip, or quit |
-| `jobpilot send` | Ready | Previews approved emails by default; use `--live` and `--max N` to send via SMTP |
-| `jobpilot status` | Ready | Shows job counts per status and recent filter rejection reasons |
-| `jobpilot export` | Planned (Part 6) | Exports and syncs `data/applications.xlsx` |
-| `jobpilot run` | Planned (Part 7) | Interactive or scheduled end-to-end pipeline run |
+| Command | Description |
+| --- | --- |
+| `jobpilot init` | Creates `config.yaml`, `.env`, `profiles/default/`, and initializes `data/jobpilot.db` |
+| `jobpilot doctor` | Checks config, SQLite WAL mode, profile & CV PDFs, LLM API, and SMTP login |
+| `jobpilot run` | Asks the questions, then runs every stage: discover, filter, match, draft, review, send, export |
+| `jobpilot run --last` | Reuses your last answers |
+| `jobpilot run --yes --live` | No questions, sends auto-approved jobs; for scheduled runs (see [docs/scheduling.md](docs/scheduling.md)) |
+| `jobpilot discover` | Fetches and stores unseen postings (`-k/--keyword`, `--country`, `--work-type`, `--days`, `--results`) |
+| `jobpilot match` | Runs hard filters, CPU embeddings, and LLM scoring against your CVs |
+| `jobpilot review` | Drafts emails for matched jobs; approve, edit, skip, or quit |
+| `jobpilot send` | Previews approved emails; `--live` and `--max N` send via SMTP |
+| `jobpilot portal` | Optional: fills Greenhouse/Lever/other forms in a visible browser, pauses, submits on Enter |
+| `jobpilot status` | Shows job counts per status and recent filter rejection reasons |
+| `jobpilot export` | Rebuilds `data/applications.xlsx` and keeps your **My status** / **Notes** edits |
+
+Add `--profile NAME` before any subcommand to work for another candidate.
+
+## Scheduling
+
+`jobpilot run --yes --live` runs unattended. Step-by-step setup for Windows Task Scheduler and cron is in
+[docs/scheduling.md](docs/scheduling.md). A file lock prevents overlapping runs.
+
+## Extra job boards
+
+Boards JobSpy does not cover can be added in `config.yaml` with CSS selectors, no code needed. See the
+commented `sources.html` example in [config.example.yaml](config.example.yaml).
+
+## Portal applying (optional)
+
+Some jobs have no email, only an application form. To handle them:
+
+```bash
+uv sync --extra portal
+uv run playwright install chromium
+# config.yaml: filters.allow_portal_jobs: true
+uv run jobpilot discover && uv run jobpilot match
+uv run jobpilot portal
+```
+
+A visible browser opens, the form is filled from your profile and CV, and the tool pauses. Check the form,
+solve any CAPTCHA or login, then press Enter to submit (`s` skips, `q` quits). Greenhouse and Lever have
+dedicated adapters; other forms use an LLM to map your details onto the fields. Browser sessions are saved
+in `data/browser/`, so you log in once per site.
+
+## Safety
+
+- Dry-run is on by default; sending for real needs `--live` or `sending.dry_run: false`.
+- A rolling 24-hour `daily_cap` and a random delay between emails protect your mailbox.
+- A job is marked `sending` before the SMTP call, so a crash can never cause a second email.
+- Nothing is sent without your approval unless `sending.auto_approve_min_score` is set.
+- Drafts never state a salary figure, and the writer is told not to invent experience.
+- LinkedIn is left out of the default sites because its User Agreement forbids automated access.
+- Secrets live only in `.env`; `.env`, `profiles/` and `data/` are git-ignored.
+
+## Project layout
+
+```text
+src/jobpilot/
+  cli/         Typer commands, wizard prompts
+  pipeline/    stage orchestration
+  sources/     JobSpy and config-driven HTML boards
+  processing/  email/work-type extraction, hard filters
+  matching/    CV loading, embeddings, LLM scorer
+  compose/     email writer and Jinja2 template
+  delivery/    SMTP applier and portal adapters (Greenhouse, Lever, generic)
+  export/      applications.xlsx
+  infra/       database, LLM client, mailer
+  core/        models, config, errors, logging
+tests/         unit/ and integration/ (no network), fixtures/
+docs/          scheduling guide
+```
 
 ## Configuration
 
@@ -76,10 +156,25 @@ uv run jobpilot status
 - **`profiles/<name>/profile.yaml`**: Candidate contact info, email signature, salary policy, and CV variant PDFs.
 - **Logs**: Written to `data/logs/jobpilot.log` (5 × 1 MB rotating files).
 
+## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| `429` / blocked by a job board | Lower `results_per_keyword`, run less often, or drop that site from `sources.jobspy.sites`. One blocked board never stops the run. |
+| Gmail `Application-specific password required` / auth error | Turn on 2-Step Verification, create a 16-character app password, put it in `JOBPILOT_SMTP__APP_PASSWORD`, then run `jobpilot doctor`. |
+| Embedding model download fails or is slow | The first `match` downloads `bge-small-en-v1.5` (~130 MB) to `data/models/`. Check your connection and re-run; a partial download is retried. |
+| `LLM API` fails in `doctor` | Check `JOBPILOT_LLM__API_KEY`, `llm.base_url` and `llm.model` in `config.yaml`. For Ollama use `http://localhost:11434/v1`. |
+| Excel file is open and export warns | The tool wrote `applications_<timestamp>.xlsx` instead. Close Excel and export again. |
+| `Another jobpilot run is already in progress` | A run holds `data/jobpilot.lock`. Wait for it, or delete the file if no run is active. |
+| `uv` not found on Windows | Use `python -m uv ...` or add uv to `PATH`. |
+| `Playwright is not installed` | `uv sync --extra portal && uv run playwright install chromium`. |
+
 ## Development
 
+CI (`.github/workflows/ci.yml`) runs ruff, mypy and pytest with an 80% coverage floor on every push.
+
 ```bash
-uv run ruff check src tests
+uv run ruff check src tests && uv run ruff format --check src tests
 uv run mypy src
-uv run pytest -v
+uv run pytest --cov=jobpilot
 ```

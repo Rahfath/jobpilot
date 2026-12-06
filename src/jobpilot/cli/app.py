@@ -28,7 +28,7 @@ from jobpilot.context import AppContext
 from jobpilot.core.config import Settings, load_profile, load_settings
 from jobpilot.core.errors import ConfigError, ProfileError
 from jobpilot.core.logging import setup_logging
-from jobpilot.core.models import JobStatus, SearchCriteria, WorkType
+from jobpilot.core.models import JobRecord, JobStatus, SearchCriteria, WorkType
 from jobpilot.pipeline.runner import Pipeline
 
 app = typer.Typer(
@@ -540,6 +540,108 @@ def export() -> None:
     table.add_row("Synced edits", str(result.synced_edits))
     for sheet, count in result.sheet_counts.items():
         table.add_row(f"Sheet: {sheet}", str(count))
+    console.print(table)
+
+
+@app.command()
+def portal(
+    ctx: typer.Context,
+    max_count: Annotated[
+        int | None,
+        typer.Option("--max", min=1, help="Maximum number of portal applications this session."),
+    ] = None,
+) -> None:
+    """Apply to matched jobs on Greenhouse/Lever (or any form) in a visible browser.
+
+    The form is filled for you, then paused: check it, solve any CAPTCHA or login,
+    and press Enter to submit. Needs `uv sync --extra portal`.
+    """
+    from jobpilot.core.errors import PortalError
+    from jobpilot.delivery.portal.applier import PortalApplier
+    from jobpilot.delivery.portal.base import PortalAdapter, PortalApplication
+    from jobpilot.delivery.portal.generic import GenericAdapter
+    from jobpilot.delivery.portal.greenhouse import GreenhouseAdapter
+    from jobpilot.delivery.portal.lever import LeverAdapter
+    from jobpilot.delivery.portal.session import browser_page
+    from jobpilot.matching.resumes import extract_pdf_text
+
+    profile_name = _get_profile(ctx)
+    settings = load_settings()
+    setup_logging(settings.logs_dir)
+    app_ctx = AppContext(settings)
+    profile = load_profile(profile_name, settings.profiles_dir)
+    if not profile.resumes:
+        console.print("[red]No resumes configured in the profile.[/red]")
+        raise typer.Exit(code=1)
+
+    jobs = [
+        j
+        for j in app_ctx.repo.list_by_status(JobStatus.MATCHED)
+        if j.posting.url and not j.posting.emails
+    ]
+    if max_count is not None:
+        jobs = jobs[:max_count]
+    if not jobs:
+        console.print(
+            "[yellow]No matched portal jobs. Set filters.allow_portal_jobs: true, "
+            "then run discover and match.[/yellow]"
+        )
+        return
+
+    adapters: list[PortalAdapter] = [
+        GreenhouseAdapter(),
+        LeverAdapter(),
+        GenericAdapter(app_ctx.llm),
+    ]
+
+    def build_application(job: JobRecord) -> PortalApplication:
+        rel = profile.resumes.get(job.cv_variant or "") or next(iter(profile.resumes.values()))
+        resume = settings.profiles_dir / profile_name / rel
+        try:
+            from jobpilot.compose.writer import DraftWriter
+
+            note = DraftWriter(app_ctx.llm).cover_note(job, profile, extract_pdf_text(resume))
+        except Exception:  # a missing cover note must not block the application
+            note = ""
+        return PortalApplication(
+            name=profile.name,
+            email=settings.smtp.user,
+            phone=profile.phone,
+            linkedin=profile.linkedin,
+            resume=resume,
+            cover_note=note,
+        )
+
+    def confirm(job: JobRecord) -> str:
+        console.print(
+            Panel(
+                f"{job.posting.title} @ {job.posting.company}\n{job.posting.url}\n\n"
+                "Form filled. Check it in the browser, then decide.",
+                border_style="cyan",
+            )
+        )
+        choice = typer.prompt("Enter = submit, [s]kip, [q]uit", default="", show_default=False)
+        return {"s": "skip", "q": "quit"}.get(choice.strip().lower()[:1], "submit")
+
+    applier = PortalApplier(
+        adapters,
+        app_ctx.repo,
+        lambda site: browser_page(site, settings.portal.state_dir),
+        confirm,
+    )
+    try:
+        report = applier.apply(jobs, build_application)
+    except PortalError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    table = Table(title="jobpilot portal")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="green")
+    table.add_row("Applied", str(report.applied))
+    table.add_row("Skipped", str(report.skipped))
+    table.add_row("Failed", str(report.failed))
+    table.add_row("Unsupported", str(report.unsupported))
     console.print(table)
 
 

@@ -54,7 +54,16 @@ class DraftWriter:
     ) -> EmailDraft:
         if not job.posting.emails:
             raise ValueError(f"Job {job.id} has no apply email address")
+        rendered = self.cover_note(job, profile, resume_text)
+        return EmailDraft(
+            to=job.posting.emails[0],
+            subject=f"Application for {job.posting.title} - {profile.name}",
+            body=rendered,
+            attachment=attachment,
+        )
 
+    def cover_note(self, job: JobRecord, profile: CandidateProfile, resume_text: str) -> str:
+        """Greeting + LLM body + signature, with the no-salary-figure check applied."""
         user_prompt = (
             f"CANDIDATE NAME: {profile.name}\n"
             f"SALARY POLICY: {profile.salary_policy}\n"
@@ -76,10 +85,4 @@ class DraftWriter:
                 raise ValueError("Generated draft still contains a salary figure")
 
         signature = profile.signature.strip() or f"Best regards,\n{profile.name}"
-        rendered = self._template.render(body=body, signature=signature).strip() + "\n"
-        return EmailDraft(
-            to=job.posting.emails[0],
-            subject=f"Application for {job.posting.title} - {profile.name}",
-            body=rendered,
-            attachment=attachment,
-        )
+        return self._template.render(body=body, signature=signature).strip() + "\n"

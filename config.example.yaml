@@ -8,8 +8,20 @@ search:                         # defaults for the questions; `run --last` reuse
 sources:
   jobspy:
     sites: [indeed, google, bayt]   # linkedin left out on purpose (User Agreement)
+  html: []                          # extra boards, one entry each; example:
+  # - name: myboard
+  #   url: "https://jobs.example.com/search?q={keyword}"
+  #   item: ".job-card"             # CSS selector of one posting card
+  #   title: "h2 a"                 # selectors below are relative to the card
+  #   company: ".company"
+  #   location: ".location"
+  #   link: "h2 a"                  # element whose href is the posting URL
+  #   description: ".summary"
+  #   fetch_details: false          # true = open each posting for its full text and emails
+  #   delay_seconds: 2
 
 filters:
+  allow_portal_jobs: false       # true keeps no-email jobs on Greenhouse/Lever for `jobpilot portal`
   company_blacklist: []
   exclude_title_words: [intern, driver, nurse]
   treat_unknown_work_type_as: onsite
@@ -38,3 +50,6 @@ sending:
 
 export:
   xlsx_path: data/applications.xlsx
+
+portal:
+  state_dir: data/browser       # saved browser sessions, so you log in once per site

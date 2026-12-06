@@ -136,97 +136,97 @@ Build the parts in order. Each one ends with a command you can run and a clear "
 
 ### Part 0 — Foundation
 
-- [ ] 0.1 Create the repo with `uv init --package jobpilot`, add the `src/` layout and set up ruff, mypy and pytest in `pyproject.toml`
-- [ ] 0.2 `core/models.py`: domain models and enums (`WorkType`, `JobStatus`)
-- [ ] 0.3 `core/config.py`: `Settings` loaded from `config.yaml` + `.env`, with secrets as `SecretStr`
-- [ ] 0.4 `core/logging.py`: Rich console output plus a rotating file at `data/logs/`
-- [ ] 0.5 `infra/db.py` + `tables.py` + `repository.py`: SQLite in WAL mode, `jobs` table, unique dedupe key
-- [ ] 0.6 `context.py`: `AppContext` that builds each service on first use
-- [ ] 0.7 CLI commands `jobpilot init` (creates folders, config and profile templates) and `jobpilot doctor` (checks config, CV files, SMTP login, LLM key)
+- [x] 0.1 Create the repo with `uv init --package jobpilot`, add the `src/` layout and set up ruff, mypy and pytest in `pyproject.toml`
+- [x] 0.2 `core/models.py`: domain models and enums (`WorkType`, `JobStatus`)
+- [x] 0.3 `core/config.py`: `Settings` loaded from `config.yaml` + `.env`, with secrets as `SecretStr`
+- [x] 0.4 `core/logging.py`: Rich console output plus a rotating file at `data/logs/`
+- [x] 0.5 `infra/db.py` + `tables.py` + `repository.py`: SQLite in WAL mode, `jobs` table, unique dedupe key
+- [x] 0.6 `context.py`: `AppContext` that builds each service on first use
+- [x] 0.7 CLI commands `jobpilot init` (creates folders, config and profile templates) and `jobpilot doctor` (checks config, CV files, SMTP login, LLM key)
 
 **Done when:** `jobpilot init && jobpilot doctor` prints a green checklist.
 
 ### Part 1 — Job discovery
 
-- [ ] 1.1 `sources/base.py`: `JobSource` protocol
-- [ ] 1.2 `sources/jobspy_source.py`: one search per keyword, maps rows to `JobPosting`, and isolates errors per keyword
-- [ ] 1.3 `processing/normalize.py`: cleans whitespace and builds the dedupe key from company + title + email or URL
-- [ ] 1.4 `repository.add_new()`: inserts only unseen jobs and returns the count
-- [ ] 1.5 `jobpilot discover` with flags `--country`, `--work-type`, `-k/--keyword` (repeatable), `--days`
+- [x] 1.1 `sources/base.py`: `JobSource` protocol
+- [x] 1.2 `sources/jobspy_source.py`: one search per keyword, maps rows to `JobPosting`, and isolates errors per keyword
+- [x] 1.3 `processing/normalize.py`: cleans whitespace and builds the dedupe key from company + title + email or URL
+- [x] 1.4 `repository.add_new()`: inserts only unseen jobs and returns the count
+- [x] 1.5 `jobpilot discover` with flags `--country`, `--work-type`, `-k/--keyword` (repeatable), `--days`
 
 **Done when:** running `discover` twice gives the same row count; the second run adds 0 jobs.
 
 ### Part 2 — Processing and hard filters
 
-- [ ] 2.1 `extract.find_emails()`: regex, lower-case, drops `noreply`-type addresses
-- [ ] 2.2 `extract.detect_work_type()`: checks hybrid first, then remote, then onsite, otherwise `unknown`
-- [ ] 2.3 `filters.py`: rules ordered cheapest first: has email → company not blacklisted → title has no excluded word → work type matches → company not applied to in the last N days
-- [ ] 2.4 Rejected jobs get status `filtered_out` plus a reason, so nothing disappears silently
+- [x] 2.1 `extract.find_emails()`: regex, lower-case, drops `noreply`-type addresses
+- [x] 2.2 `extract.detect_work_type()`: checks hybrid first, then remote, then onsite, otherwise `unknown`
+- [x] 2.3 `filters.py`: rules ordered cheapest first: has email → company not blacklisted → title has no excluded word → work type matches → company not applied to in the last N days
+- [x] 2.4 Rejected jobs get status `filtered_out` plus a reason, so nothing disappears silently
 
 **Done when:** unit tests cover 20+ saved postings, and each rejection shows its reason in `jobpilot status`.
 
 ### Part 3 — Matching
 
-- [ ] 3.1 `matching/resumes.py`: reads each CV variant with pypdf and caches the text and vector, rebuilding only when the PDF changes
-- [ ] 3.2 `matching/embedder.py`: fastembed in batches of 16, with the thread count capped from config
-- [ ] 3.3 Pre-score: cosine similarity against every CV variant; keeps the best score and the variant that produced it, and drops jobs under `embed_threshold`
-- [ ] 3.4 `matching/scorer.py`: the LLM verdict validated as `MatchResult`, retried on invalid JSON, limited by `max_llm_calls_per_run`
-- [ ] 3.5 `jobpilot match` prints a Rich table of score, title, company, CV variant and missing skills
+- [x] 3.1 `matching/resumes.py`: reads each CV variant with pypdf and caches the text and vector, rebuilding only when the PDF changes
+- [x] 3.2 `matching/embedder.py`: fastembed in batches of 16, with the thread count capped from config
+- [x] 3.3 Pre-score: cosine similarity against every CV variant; keeps the best score and the variant that produced it, and drops jobs under `embed_threshold`
+- [x] 3.4 `matching/scorer.py`: the LLM verdict validated as `MatchResult`, retried on invalid JSON, limited by `max_llm_calls_per_run`
+- [x] 3.5 `jobpilot match` prints a Rich table of score, title, company, CV variant and missing skills
 
 **Done when:** a week of dry runs gives a match list you agree with; tune `embed_threshold` and `min_llm_score` until it does.
 
 ### Part 4 — Drafting and review
 
-- [ ] 4.1 `compose/writer.py`: the LLM writes a body of at most 150 words from the job and CV; the Jinja2 template adds the greeting and signature
-- [ ] 4.2 Writing rules in the prompt: no invented experience, no salary figure ("open to discussion"), and it names the role and company
-- [ ] 4.3 Picks the subject line and the CV attachment from the matched variant
-- [ ] 4.4 `jobpilot review`: shows each draft and lets you **a**pprove, **e**dit (opens your editor), **s**kip or **q**uit
-- [ ] 4.5 Optional `auto_approve_min_score` for unattended runs (off by default)
+- [x] 4.1 `compose/writer.py`: the LLM writes a body of at most 150 words from the job and CV; the Jinja2 template adds the greeting and signature
+- [x] 4.2 Writing rules in the prompt: no invented experience, no salary figure ("open to discussion"), and it names the role and company
+- [x] 4.3 Picks the subject line and the CV attachment from the matched variant
+- [x] 4.4 `jobpilot review`: shows each draft and lets you **a**pprove, **e**dit (opens your editor), **s**kip or **q**uit
+- [x] 4.5 Optional `auto_approve_min_score` for unattended runs (off by default)
 
 **Done when:** every draft passes the no-salary-number check and reads well to you.
 
 ### Part 5 — Sending
 
-- [ ] 5.1 `infra/mailer.py`: one SMTP-over-SSL login per batch, with the PDF attached
-- [ ] 5.2 `delivery/email_applier.py`: daily cap over a rolling 24 hours, a random delay between sends, and status set to `sending` before each send so a crash can never cause a second email
-- [ ] 5.3 Dry-run by default; real sending needs `--live` or `sending.dry_run: false`
-- [ ] 5.4 `jobpilot send [--live] [--max N]`
+- [x] 5.1 `infra/mailer.py`: one SMTP-over-SSL login per batch, with the PDF attached
+- [x] 5.2 `delivery/email_applier.py`: daily cap over a rolling 24 hours, a random delay between sends, and status set to `sending` before each send so a crash can never cause a second email
+- [x] 5.3 Dry-run by default; real sending needs `--live` or `sending.dry_run: false`
+- [x] 5.4 `jobpilot send [--live] [--max N]`
 
 **Done when:** a live test sends to your own second address and the job moves to `applied`.
 
 ### Part 6 — Tracking and export
 
-- [ ] 6.1 `export/excel.py`: Applied, Matched and Rejected sheets with frozen headers, filters, status colours and clickable links
-- [ ] 6.2 Two columns are yours, **My status** and **Notes**: they are read back into the database before each rebuild, so your edits survive
-- [ ] 6.3 If the file is open in Excel, the tool writes `applications_<timestamp>.xlsx` and warns you instead of crashing
-- [ ] 6.4 `jobpilot status` (counts per stage, today's sends) and `jobpilot export`
+- [x] 6.1 `export/excel.py`: Applied, Matched and Rejected sheets with frozen headers, filters, status colours and clickable links
+- [x] 6.2 Two columns are yours, **My status** and **Notes**: they are read back into the database before each rebuild, so your edits survive
+- [x] 6.3 If the file is open in Excel, the tool writes `applications_<timestamp>.xlsx` and warns you instead of crashing
+- [x] 6.4 `jobpilot status` (counts per stage, today's sends) and `jobpilot export`
 
 **Done when:** editing "My status" to "Interview", then running `export` again, keeps your edit.
 
 ### Part 7 — Full run and scheduling
 
-- [ ] 7.1 `cli/wizard.py`: questionary prompts for country, work type, keywords, days and minimum score, saved as the last run's settings
-- [ ] 7.2 `pipeline/runner.py`: discover → filter → match → draft → (review) → send → export, with a Rich progress bar per stage and a summary panel at the end
-- [ ] 7.3 `jobpilot run` (asks the questions), `run --last` (reuses saved answers), `run --yes` (no questions, for scheduled runs)
-- [ ] 7.4 A file lock so two runs never overlap
-- [ ] 7.5 Docs for Windows Task Scheduler and cron
+- [x] 7.1 `cli/wizard.py`: questionary prompts for country, work type, keywords, days and minimum score, saved as the last run's settings
+- [x] 7.2 `pipeline/runner.py`: discover → filter → match → draft → (review) → send → export, with a Rich progress bar per stage and a summary panel at the end
+- [x] 7.3 `jobpilot run` (asks the questions), `run --last` (reuses saved answers), `run --yes` (no questions, for scheduled runs)
+- [x] 7.4 A file lock so two runs never overlap
+- [x] 7.5 Docs for Windows Task Scheduler and cron
 
 **Done when:** a scheduled run finishes on its own and the spreadsheet updates.
 
 ### Part 8 — Portal applying (optional)
 
-- [ ] 8.1 `delivery/portal/base.py`: `PortalAdapter` with `can_handle(url)` and `fill(page, draft)`
-- [ ] 8.2 Adapters for Greenhouse and Lever first, then a generic adapter where the LLM maps your profile to the form fields
-- [ ] 8.3 Semi-automatic only: a visible browser fills the form, then pauses; you check it, solve any CAPTCHA or login, and press Enter to submit
-- [ ] 8.4 Saved browser session per site, so you log in once
+- [x] 8.1 `delivery/portal/base.py`: `PortalAdapter` with `can_handle(url)` and `fill(page, draft)`
+- [x] 8.2 Adapters for Greenhouse and Lever first, then a generic adapter where the LLM maps your profile to the form fields
+- [x] 8.3 Semi-automatic only: a visible browser fills the form, then pauses; you check it, solve any CAPTCHA or login, and press Enter to submit
+- [x] 8.4 Saved browser session per site, so you log in once
 
 **Done when:** one Greenhouse and one Lever application go through with a single Enter each.
 
 ### Part 9 — Hardening
 
-- [ ] 9.1 At least 80% test coverage on `processing`, `matching` and `delivery`
-- [ ] 9.2 GitHub Actions running ruff, mypy and pytest on every push
-- [ ] 9.3 README with setup in 5 commands and a troubleshooting table (429 blocks, Gmail auth, model download)
+- [x] 9.1 At least 80% test coverage on `processing`, `matching` and `delivery`
+- [x] 9.2 GitHub Actions running ruff, mypy and pytest on every push
+- [x] 9.3 README with setup in 5 commands and a troubleshooting table (429 blocks, Gmail auth, model download)
 - [ ] 9.4 Alembic migrations once the schema needs its first change
 
 ## Key code

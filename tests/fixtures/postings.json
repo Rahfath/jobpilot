@@ -1,0 +1,56 @@
+[
+  {
+    "site": "indeed",
+    "title": "Python Backend Engineer",
+    "company": "Acme Corp",
+    "description": "Remote role building APIs. Send your CV to careers@acme.example",
+    "location": "Remote",
+    "job_url": "https://example.com/acme/1",
+    "emails": "careers@acme.example"
+  },
+  {
+    "site": "google",
+    "title": "Web Developer",
+    "company": "Globex",
+    "description": "Hybrid position in Doha. Apply by email: hr@globex.example",
+    "location": "Doha",
+    "job_url": "https://example.com/globex/2",
+    "emails": "hr@globex.example"
+  },
+  {
+    "site": "indeed",
+    "title": "Python Backend Engineer",
+    "company": "Acme Corp",
+    "description": "Remote role building APIs. Send your CV to careers@acme.example",
+    "location": "Remote",
+    "job_url": "https://example.com/acme/1",
+    "emails": "careers@acme.example"
+  },
+  {
+    "site": "indeed",
+    "title": "Marketing Intern",
+    "company": "Initech",
+    "description": "Internship. Email jobs@initech.example",
+    "location": "Doha",
+    "job_url": "https://example.com/initech/3",
+    "emails": "jobs@initech.example"
+  },
+  {
+    "site": "bayt",
+    "title": "Data Analyst",
+    "company": "Umbrella",
+    "description": "Apply through our website only.",
+    "location": "Doha",
+    "job_url": "https://example.com/umbrella/4",
+    "emails": ""
+  },
+  {
+    "site": "google",
+    "title": "Platform Engineer",
+    "company": "Hooli",
+    "description": "Remote. Apply on the Greenhouse form.",
+    "location": "Remote",
+    "job_url": "https://boards.greenhouse.io/hooli/jobs/123",
+    "emails": ""
+  }
+]

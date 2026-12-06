@@ -33,11 +33,29 @@ class JobSpySettings(BaseModel):
     sites: list[str] = Field(default_factory=lambda: ["indeed", "google", "bayt"])
 
 
+class HtmlBoardSettings(BaseModel):
+    """One config-driven HTML job board: a search URL plus CSS selectors."""
+
+    name: str
+    url: str  # may contain {keyword} and {country}
+    item: str  # CSS selector for one posting card
+    title: str  # selectors below are relative to the card
+    company: str | None = None
+    location: str | None = None
+    link: str | None = None  # element whose href is the posting URL
+    description: str | None = None
+    base_url: str | None = None  # used to resolve relative links
+    delay_seconds: float = Field(default=2.0, ge=0.0)
+    fetch_details: bool = False  # open each posting page to read the full description
+
+
 class SourcesSettings(BaseModel):
     jobspy: JobSpySettings = Field(default_factory=JobSpySettings)
+    html: list[HtmlBoardSettings] = Field(default_factory=list)
 
 
 class FilterSettings(BaseModel):
+    allow_portal_jobs: bool = False  # keep postings with no email if they sit on a known ATS
     company_blacklist: list[str] = Field(default_factory=list)
     exclude_title_words: list[str] = Field(default_factory=lambda: ["intern", "driver", "nurse"])
     treat_unknown_work_type_as: WorkType = WorkType.ONSITE
@@ -80,6 +98,10 @@ class ExportSettings(BaseModel):
     xlsx_path: Path = Path("data/applications.xlsx")
 
 
+class PortalSettings(BaseModel):
+    state_dir: Path = Path("data/browser")  # saved browser sessions, one file per site
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="JOBPILOT_",
@@ -101,6 +123,7 @@ class Settings(BaseSettings):
     smtp: SmtpSettings = Field(default_factory=SmtpSettings)
     sending: SendingSettings = Field(default_factory=SendingSettings)
     export: ExportSettings = Field(default_factory=ExportSettings)
+    portal: PortalSettings = Field(default_factory=PortalSettings)
 
     @classmethod
     def settings_customise_sources(

@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from jobpilot.core.config import FilterSettings
 from jobpilot.core.models import JobPosting, SearchCriteria, WorkType
+from jobpilot.core.portals import detect_portal
 
 Rule = Callable[[JobPosting], str | None]  # returns a rejection reason, or None to keep the job
 
@@ -21,7 +22,11 @@ def build_rules(
     recent_cf = {name.casefold() for name in recently_applied}
 
     def has_apply_email(job: JobPosting) -> str | None:
-        return None if job.emails else "no apply email"
+        if job.emails:
+            return None
+        if cfg.allow_portal_jobs and detect_portal(job.url):
+            return None  # applied through the ATS form by `jobpilot portal`
+        return "no apply email"
 
     def company_allowed(job: JobPosting) -> str | None:
         company = job.company.casefold()

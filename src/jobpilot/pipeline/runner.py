@@ -171,7 +171,8 @@ class Pipeline:
 
     def draft(self, profile_name: str = "default") -> DraftReport:
         """Generate email drafts for MATCHED jobs; auto-approve if score meets threshold."""
-        jobs = self._repo.list_by_status(JobStatus.MATCHED)
+        # Postings without an email stay MATCHED for `jobpilot portal`.
+        jobs = [j for j in self._repo.list_by_status(JobStatus.MATCHED) if j.posting.emails]
         if not jobs:
             return DraftReport(drafted=0, auto_approved=0, failed=0)
 
