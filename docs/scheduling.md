@@ -1,41 +1,43 @@
-# Scheduling unattended runs
+# Unattended Scheduling Guide
 
-`jobpilot run --yes` asks no questions: it uses the `search:` defaults from `config.yaml`, drafts
-emails, skips the review prompt, and sends only jobs that meet `sending.auto_approve_min_score`.
-A file lock (`data/jobpilot.lock`) stops two runs overlapping, so an overrunning job is safe.
+Use `jobpilot run --yes` for scheduled runs so no interactive prompts block execution.
 
-**Before scheduling:**
-
-1. `uv run jobpilot doctor` is all green.
-2. A manual `uv run jobpilot run` worked end to end in dry-run mode.
-3. `sending.auto_approve_min_score` is set (for example `85`). Without it nothing is approved
-   automatically and a scheduled run only drafts.
-4. For real sending, add `--live` (or set `sending.dry_run: false`). The `daily_cap` still applies.
+> **Safety reminder:** `jobpilot run --yes` still runs in **dry-run** mode unless you pass `--live` (or set `sending.dry_run: false` in `config.yaml`). For unattended sending, also configure `sending.auto_approve_min_score` (for example `85`) in `config.yaml`, because `--yes` skips interactive review.
 
 ## Windows Task Scheduler
 
-Run once in PowerShell (adjust the folder; the time is 09:00 daily):
+1. Open **Task Scheduler** (`taskschd.msc`) → **Create Task...**
+2. **General**:
+   - Name: `jobpilot-daily`
+   - Select **Run whether user is logged on or not** (optional) or **Run only when user is logged on**.
+3. **Triggers**:
+   - Click **New...** → **Daily** at your preferred time (e.g., `09:00`).
+4. **Actions**:
+   - Action: **Start a program**
+   - Program/script: `C:\Users\SAROSE\AppData\Local\Programs\Python\Python312\python.exe` (or `uv.exe` if on `PATH`)
+   - Add arguments: `-m uv run jobpilot run --yes --live` (omit `--live` for dry-run)
+   - Start in: `D:\Github\JobPilot`
+5. **Settings**:
+   - Check **Do not start a new instance** (in addition to `jobpilot`'s built-in `data/jobpilot.lock`).
 
+Or create it from PowerShell:
 ```powershell
-$dir = "D:\Github\jobpilot"
-$action = New-ScheduledTaskAction -Execute "uv" -Argument "run jobpilot run --yes --live" -WorkingDirectory $dir
-$trigger = New-ScheduledTaskTrigger -Daily -At 9am
-Register-ScheduledTask -TaskName "jobpilot" -Action $action -Trigger $trigger
+schtasks /Create /TN "JobPilotDaily" /TR "cmd /c cd /d D:\Github\JobPilot && python -m uv run jobpilot run --yes --live" /SC DAILY /ST 09:00
 ```
 
-If `uv` is not on the task's PATH, use its full path (`where.exe uv`) or
-`python -m uv`. Check results in `data\logs\jobpilot.log` and `data\applications.xlsx`.
-Remove the task with `Unregister-ScheduledTask -TaskName jobpilot`.
+## Linux / macOS (cron)
 
-## cron (Linux and macOS)
-
-`crontab -e`, then add (weekdays at 09:00):
+Edit your crontab with `crontab -e` and add:
 
 ```cron
-0 9 * * 1-5 cd /path/to/jobpilot && /usr/local/bin/uv run jobpilot run --yes --live >> data/logs/cron.log 2>&1
+0 9 * * 1-5 cd /path/to/jobpilot && uv run jobpilot run --yes --live >> data/logs/cron.log 2>&1
 ```
 
-Use the full path to `uv` (`which uv`); cron has a minimal PATH.
+To reuse the filters from your last interactive `jobpilot run` instead of `config.yaml` defaults, add `--last`:
+
+```cron
+0 9 * * 1-5 cd /path/to/jobpilot && uv run jobpilot run --last --yes --live >> data/logs/cron.log 2>&1
+```
 
 ## Using another profile
 
