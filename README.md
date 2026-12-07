@@ -169,6 +169,16 @@ docs/          scheduling guide
 | `uv` not found on Windows | Use `python -m uv ...` or add uv to `PATH`. |
 | `Playwright is not installed` | `uv sync --extra portal && uv run playwright install chromium`. |
 
+## Database migrations
+
+The app creates its SQLite tables on first start. For future schema changes use Alembic:
+
+```bash
+uv run alembic stamp head                              # once, on a database the app already created
+uv run alembic revision --autogenerate -m "add column"  # after editing infra/tables.py
+uv run alembic upgrade head
+```
+
 ## Development
 
 CI (`.github/workflows/ci.yml`) runs ruff, mypy and pytest with an 80% coverage floor on every push.

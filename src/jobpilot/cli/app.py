@@ -43,6 +43,7 @@ console = Console()
 
 _DEFAULT_PROFILE_YAML = """\
 name: Your Name
+email: you@example.com
 phone: "+974 0000 0000"
 linkedin: linkedin.com/in/your-handle
 signature: |
@@ -605,7 +606,7 @@ def portal(
             note = ""
         return PortalApplication(
             name=profile.name,
-            email=settings.smtp.user,
+            email=profile.email or settings.smtp.user,
             phone=profile.phone,
             linkedin=profile.linkedin,
             resume=resume,

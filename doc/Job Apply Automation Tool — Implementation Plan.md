@@ -227,7 +227,7 @@ Build the parts in order. Each one ends with a command you can run and a clear "
 - [x] 9.1 At least 80% test coverage on `processing`, `matching` and `delivery`
 - [x] 9.2 GitHub Actions running ruff, mypy and pytest on every push
 - [x] 9.3 README with setup in 5 commands and a troubleshooting table (429 blocks, Gmail auth, model download)
-- [ ] 9.4 Alembic migrations once the schema needs its first change
+- [x] 9.4 Alembic migrations once the schema needs its first change
 
 ## Key code
 

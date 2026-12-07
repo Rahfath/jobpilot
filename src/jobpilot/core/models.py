@@ -80,6 +80,7 @@ class CandidateProfile(BaseModel):
     """Candidate metadata and CV variants loaded from `profiles/<name>/profile.yaml`."""
 
     name: str
+    email: str = ""  # used on portal forms; falls back to the SMTP user
     phone: str = ""
     linkedin: str = ""
     signature: str = ""
