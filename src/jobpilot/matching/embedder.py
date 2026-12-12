@@ -1,4 +1,9 @@
-"""First-pass similarity on CPU: an ONNX model with no PyTorch, fine on 4 GB machines."""
+"""First-pass similarity on CPU: an ONNX model with no PyTorch, fine on 4 GB machines.
+
+An "embedding" turns text into a list of numbers (a vector). Texts with similar
+meaning get vectors that point in similar directions, so we can compare a job
+and a CV by measuring the angle between their vectors.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +14,7 @@ import numpy as np
 from fastembed import TextEmbedding
 from numpy.typing import NDArray
 
-FloatMatrix = NDArray[np.float32]
+FloatMatrix = NDArray[np.float32]  # one row per text, one column per number in the vector
 
 
 class Embedder:
@@ -18,6 +23,7 @@ class Embedder:
     def __init__(self, model_name: str, cache_dir: Path, threads: int) -> None:
         self.model_name = model_name
         cache_dir.mkdir(parents=True, exist_ok=True)
+        # The model is downloaded once into cache_dir, then loaded from disk.
         self._model = TextEmbedding(
             model_name=model_name,
             cache_dir=str(cache_dir),
@@ -29,10 +35,11 @@ class Embedder:
         if not texts:
             return np.empty((0, 0), dtype=np.float32)
         vectors = np.asarray(
-            list(self._model.embed(list(texts), batch_size=16)),
+            list(self._model.embed(list(texts), batch_size=16)),  # 16 texts at a time saves memory
             dtype=np.float32,
         )
-        norms = np.linalg.norm(vectors, axis=1, keepdims=True).clip(min=1e-12)
+        # Scale every vector to length 1, so a dot product becomes a cosine similarity.
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True).clip(min=1e-12)  # avoid dividing by 0
         return np.asarray(vectors / norms, dtype=np.float32)
 
 
@@ -42,4 +49,4 @@ def best_resume(
 ) -> tuple[NDArray[np.intp], NDArray[np.float32]]:
     """For each job: the index of the closest CV variant and its cosine similarity."""
     similarity = job_vectors @ resume_vectors.T  # unit vectors, so dot product is cosine
-    return similarity.argmax(axis=1), similarity.max(axis=1)
+    return similarity.argmax(axis=1), similarity.max(axis=1)  # best CV index, best score

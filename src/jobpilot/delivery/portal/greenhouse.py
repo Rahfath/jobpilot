@@ -1,4 +1,7 @@
-"""Greenhouse application forms (boards.greenhouse.io, job-boards.greenhouse.io)."""
+"""Greenhouse application forms (boards.greenhouse.io, job-boards.greenhouse.io).
+
+Only the CSS selectors are listed here. The shared logic in SelectorAdapter does the rest.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +9,8 @@ from jobpilot.delivery.portal.base import SelectorAdapter
 
 
 class GreenhouseAdapter(SelectorAdapter):
+    """Fills Greenhouse forms. Each field lists selectors to try, in order."""
+
     name = "greenhouse"
     text_fields = {
         "first_name": ("#first_name", "input[name='job_application[first_name]']"),

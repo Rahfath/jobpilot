@@ -16,12 +16,13 @@ T = TypeVar("T", bound=BaseModel)
 
 
 def _strip_code_fence(raw: str) -> str:
+    """Remove a Markdown code fence (```json ... ```) that some models wrap around JSON."""
     text = raw.strip()
     if text.startswith("```"):
         lines = text.splitlines()
-        if lines and lines[0].startswith("```"):
+        if lines and lines[0].startswith("```"):  # opening fence line
             lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
+        if lines and lines[-1].strip() == "```":  # closing fence line
             lines = lines[:-1]
         return "\n".join(lines).strip()
     return text
@@ -34,16 +35,22 @@ class LLMClient:
         self._cfg = cfg
         self._client = OpenAI(
             base_url=cfg.base_url,
+            # Local servers such as Ollama need no key, so a placeholder is used.
             api_key=cfg.api_key.get_secret_value() if cfg.api_key else "local",
             timeout=cfg.timeout_seconds,
             max_retries=3,  # the SDK backs off on network errors and HTTP 429
         )
 
     def text(self, *, system: str, user: str) -> str:
+        """Ask for free text (used for writing the email body)."""
         return self._complete(system, user, json_mode=False)
 
     def structured(self, *, system: str, user: str, schema: type[T]) -> T:
-        """Asks for JSON, validates it against `schema`, and retries if the model breaks shape."""
+        """Asks for JSON, validates it against `schema`, and retries if the model breaks shape.
+
+        The schema is sent to the model in the prompt. If the reply does not
+        match it, the call is retried up to 3 times before the error is raised.
+        """
         contract = json.dumps(schema.model_json_schema())
         for attempt in Retrying(
             retry=retry_if_exception_type(ValidationError),
@@ -57,18 +64,19 @@ class LLMClient:
                     json_mode=True,
                 )
                 return schema.model_validate_json(_strip_code_fence(raw))
-        raise AssertionError("unreachable")
+        raise AssertionError("unreachable")  # the loop above always returns or raises
 
     def _complete(self, system: str, user: str, *, json_mode: bool) -> str:
+        """Send one chat request and return the reply text."""
         kwargs: dict[str, Any] = {
             "model": self._cfg.model,
-            "temperature": self._cfg.temperature,
+            "temperature": self._cfg.temperature,  # low value = more predictable answers
             "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
+                {"role": "system", "content": system},  # instructions
+                {"role": "user", "content": user},  # the job and CV
             ],
         }
         if json_mode:
-            kwargs["response_format"] = {"type": "json_object"}
+            kwargs["response_format"] = {"type": "json_object"}  # ask the provider for JSON
         response = self._client.chat.completions.create(**kwargs)
         return str(response.choices[0].message.content or "")

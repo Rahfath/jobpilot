@@ -16,12 +16,13 @@ class RunAnswers(BaseModel):
     """Saved answers from the interactive `jobpilot run` wizard."""
 
     keywords: list[str] = Field(min_length=1)
-    country: str | None = None
+    country: str | None = None  # None means worldwide
     work_type: WorkType = WorkType.ANY
     posted_within_days: int = Field(default=7, ge=1, le=60)
     min_llm_score: int = Field(default=70, ge=0, le=100)
 
     def to_criteria(self, results_per_keyword: int) -> SearchCriteria:
+        """Convert the answers into the SearchCriteria the pipeline uses."""
         return SearchCriteria(
             keywords=self.keywords,
             country=self.country,
@@ -32,6 +33,7 @@ class RunAnswers(BaseModel):
 
 
 def default_answers(settings: Settings) -> RunAnswers:
+    """Starting answers taken from config.yaml."""
     return RunAnswers(
         keywords=list(settings.search.keywords),
         country=settings.search.country,
@@ -42,6 +44,7 @@ def default_answers(settings: Settings) -> RunAnswers:
 
 
 def load_last_run(path: Path = Path("data/last_run.json")) -> RunAnswers | None:
+    """Read the answers saved by the previous run. Returns None if missing or unreadable."""
     if not path.is_file():
         return None
     try:
@@ -51,11 +54,13 @@ def load_last_run(path: Path = Path("data/last_run.json")) -> RunAnswers | None:
 
 
 def save_last_run(answers: RunAnswers, path: Path = Path("data/last_run.json")) -> None:
+    """Save the answers as JSON so `jobpilot run --last` can reuse them."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(answers.model_dump_json(indent=2), encoding="utf-8")
 
 
 def _ask(prompt: questionary.Question) -> str:
+    """Show one question. Ctrl+C (no answer) stops the whole command."""
     answer = prompt.ask()
     if answer is None:
         raise typer.Abort()
@@ -63,7 +68,11 @@ def _ask(prompt: questionary.Question) -> str:
 
 
 def prompt_run_answers(defaults: RunAnswers) -> RunAnswers:
-    """Ask country, work type, keywords, days, and minimum score via questionary."""
+    """Ask country, work type, keywords, days, and minimum score via questionary.
+
+    Each question has the previous answer (or the config default) pre-filled.
+    """
+    # Typing "worldwide", "all" or "none" means no country filter.
     raw_country = _ask(
         questionary.text(
             "Country (leave blank or 'worldwide' for anywhere):",

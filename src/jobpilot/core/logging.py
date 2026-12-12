@@ -15,13 +15,18 @@ def setup_logging(
     level: int = logging.INFO,
     console: Console | None = None,
 ) -> logging.Logger:
-    """Configure root jobpilot logger with Rich console and 5 x 1 MB rotating file."""
-    logs_dir.mkdir(parents=True, exist_ok=True)
+    """Configure root jobpilot logger with Rich console and 5 x 1 MB rotating file.
+
+    Call this once at start-up. Calling it again replaces the old handlers,
+    so messages are never printed twice.
+    """
+    logs_dir.mkdir(parents=True, exist_ok=True)  # create data/logs if missing
     logger = logging.getLogger("jobpilot")
     logger.setLevel(level)
     logger.handlers.clear()
-    logger.propagate = False
+    logger.propagate = False  # do not also send messages to the root logger
 
+    # Coloured, readable messages on screen.
     console_handler = RichHandler(
         console=console,
         rich_tracebacks=True,

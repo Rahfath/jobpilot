@@ -1,4 +1,8 @@
-"""Application-specific exception hierarchy."""
+"""Application-specific exception hierarchy.
+
+Every error jobpilot raises on purpose inherits from JobpilotError, so the
+command line can catch one type and show a clear message instead of a traceback.
+"""
 
 from __future__ import annotations
 

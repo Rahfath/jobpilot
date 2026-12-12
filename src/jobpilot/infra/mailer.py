@@ -23,12 +23,13 @@ class SmtpSession:
         self._sender = sender
 
     def send(self, draft: EmailDraft) -> None:
+        """Build one email with the CV attached and send it."""
         message = EmailMessage()
         message["From"] = self._sender
         message["To"] = draft.to
         message["Subject"] = draft.subject
         message.set_content(draft.body)
-        message.add_attachment(
+        message.add_attachment(  # attach the CV PDF
             draft.attachment.read_bytes(),
             maintype="application",
             subtype="pdf",
@@ -37,6 +38,7 @@ class SmtpSession:
         try:
             self._server.send_message(message)
         except smtplib.SMTPException as error:
+            # Turn the library error into our own type so callers handle one kind of failure.
             raise MailError(str(error)) from error
 
 
@@ -48,6 +50,7 @@ class Mailer:
 
     @contextmanager
     def session(self) -> Iterator[SmtpSession]:
+        """Log in once, yield a session for sending, and close the connection afterwards."""
         with smtplib.SMTP_SSL(self._cfg.host, self._cfg.port, timeout=30) as server:
             server.login(self._cfg.user, self._cfg.app_password.get_secret_value())
             yield SmtpSession(server, self._cfg.user)

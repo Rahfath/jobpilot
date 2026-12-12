@@ -18,10 +18,16 @@ from pydantic_settings import (
 from jobpilot.core.errors import ConfigError, ProfileError
 from jobpilot.core.models import CandidateProfile, WorkType
 
+# Lets load_settings() pass a custom config path into Settings without changing its signature.
 _CONFIG_PATH: ContextVar[Path] = ContextVar("_CONFIG_PATH", default=Path("config.yaml"))
 
 
+# --- Settings sections. Each class mirrors one section of config.yaml. ---
+
+
 class SearchSettings(BaseModel):
+    """Default search options; the run wizard can override them."""
+
     keywords: list[str] = Field(default_factory=lambda: ["web developer", "digital marketing"])
     country: str | None = "qatar"
     work_type: WorkType = WorkType.ANY
@@ -30,6 +36,8 @@ class SearchSettings(BaseModel):
 
 
 class JobSpySettings(BaseModel):
+    """Which built-in job boards JobSpy searches."""
+
     sites: list[str] = Field(default_factory=lambda: ["indeed", "google", "bayt"])
 
 
@@ -50,11 +58,15 @@ class HtmlBoardSettings(BaseModel):
 
 
 class SourcesSettings(BaseModel):
+    """All job sources: the built-in JobSpy boards plus any custom HTML boards."""
+
     jobspy: JobSpySettings = Field(default_factory=JobSpySettings)
     html: list[HtmlBoardSettings] = Field(default_factory=list)
 
 
 class FilterSettings(BaseModel):
+    """Rules for the cheap hard filters that run before any AI call."""
+
     allow_portal_jobs: bool = False  # keep postings with no email if they sit on a known ATS
     company_blacklist: list[str] = Field(default_factory=list)
     exclude_title_words: list[str] = Field(default_factory=lambda: ["intern", "driver", "nurse"])
@@ -63,15 +75,19 @@ class FilterSettings(BaseModel):
 
 
 class MatchingSettings(BaseModel):
-    embed_model: str = "BAAI/bge-small-en-v1.5"
-    model_cache_dir: Path = Path("data/models")
-    threads: int = Field(default=2, ge=1)
-    embed_threshold: float = Field(default=0.55, ge=0.0, le=1.0)
-    min_llm_score: int = Field(default=70, ge=0, le=100)
-    max_llm_calls_per_run: int = Field(default=40, ge=1)
+    """Settings for the two-step matcher (fast embedding check, then AI scoring)."""
+
+    embed_model: str = "BAAI/bge-small-en-v1.5"  # small model, runs on CPU
+    model_cache_dir: Path = Path("data/models")  # where the model is stored once downloaded
+    threads: int = Field(default=2, ge=1)  # CPU threads used by the embedding model
+    embed_threshold: float = Field(default=0.55, ge=0.0, le=1.0)  # minimum first-pass similarity
+    min_llm_score: int = Field(default=70, ge=0, le=100)  # minimum AI score to draft an email
+    max_llm_calls_per_run: int = Field(default=40, ge=1)  # cap on paid AI calls per run
 
 
 class LLMSettings(BaseModel):
+    """Connection to the AI provider. Any OpenAI-compatible service works."""
+
     base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     model: str = "gemini-2.5-flash"
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
@@ -80,6 +96,8 @@ class LLMSettings(BaseModel):
 
 
 class SmtpSettings(BaseModel):
+    """Email server login. For Gmail, use an app password, not your normal password."""
+
     host: str = "smtp.gmail.com"
     port: int = Field(default=465, ge=1, le=65535)
     user: str = ""
@@ -87,22 +105,34 @@ class SmtpSettings(BaseModel):
 
 
 class SendingSettings(BaseModel):
-    dry_run: bool = True
-    require_review: bool = True
-    auto_approve_min_score: int | None = Field(default=None, ge=0, le=100)
-    daily_cap: int = Field(default=15, ge=1)
-    delay_seconds: tuple[int, int] = (90, 240)
+    """Safety limits for sending email. Dry-run is on until you switch it off."""
+
+    dry_run: bool = True  # True: log what would be sent, send nothing
+    require_review: bool = True  # True: you must approve each draft
+    auto_approve_min_score: int | None = Field(default=None, ge=0, le=100)  # None: auto-approve off
+    daily_cap: int = Field(default=15, ge=1)  # maximum emails in any rolling 24 hours
+    delay_seconds: tuple[int, int] = (90, 240)  # random wait range between two sends
 
 
 class ExportSettings(BaseModel):
+    """Where the Excel tracker is written."""
+
     xlsx_path: Path = Path("data/applications.xlsx")
 
 
 class PortalSettings(BaseModel):
+    """Settings for filling in company application forms in a browser."""
+
     state_dir: Path = Path("data/browser")  # saved browser sessions, one file per site
 
 
 class Settings(BaseSettings):
+    """The whole configuration, built from config.yaml, .env and environment variables.
+
+    Values are read in this order (the first one wins): command arguments, environment
+    variables with the JOBPILOT_ prefix, .env file, config.yaml, then defaults.
+    """
+
     model_config = SettingsConfigDict(
         env_prefix="JOBPILOT_",
         env_nested_delimiter="__",
@@ -134,6 +164,7 @@ class Settings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Tell pydantic where to look for values, in priority order (see the class docstring)."""
         config_path = _CONFIG_PATH.get()
         sources: list[PydanticBaseSettingsSource] = [
             init_settings,
@@ -150,7 +181,10 @@ def load_settings(
     config_path: Path = Path("config.yaml"),
     env_file: Path | None = Path(".env"),
 ) -> Settings:
-    """Load and validate settings from YAML and .env."""
+    """Load and validate settings from YAML and .env.
+
+    Raises ConfigError with a readable message if anything is invalid.
+    """
     token = _CONFIG_PATH.set(config_path)
     try:
         kwargs: dict[str, Any] = {}
@@ -168,7 +202,7 @@ def load_profile(
     profiles_dir: Path = Path("profiles"),
 ) -> CandidateProfile:
     """Load a candidate profile from `profiles/<name>/profile.yaml`."""
-    profile_path = profiles_dir / profile_name / "profile.yaml"
+    profile_path = profiles_dir / profile_name / "profile.yaml"  # e.g. profiles/default/profile.yaml
     if not profile_path.is_file():
         raise ProfileError(f"Profile file not found: {profile_path}")
     try:

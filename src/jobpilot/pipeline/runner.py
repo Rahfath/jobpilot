@@ -26,35 +26,51 @@ from jobpilot.sources import build_sources
 log = logging.getLogger(__name__)
 
 
+# Result summaries returned by each stage, so the CLI can print them.
+
+
 @dataclass(frozen=True)
 class ScreenReport:
-    screened: int
-    filtered_out: int
+    """Result of the hard-filter stage."""
+
+    screened: int  # passed the filters, now waiting for matching
+    filtered_out: int  # rejected by a rule (reason stored on each job)
 
 
 @dataclass(frozen=True)
 class MatchReport:
-    pre_filtered: int
-    llm_scored: int
-    matched: list[JobRecord]
+    """Result of the matching stage."""
+
+    pre_filtered: int  # dropped by the cheap embedding check
+    llm_scored: int  # jobs the AI actually scored (costs money)
+    matched: list[JobRecord]  # jobs that passed, best score first
 
 
 @dataclass(frozen=True)
 class DraftReport:
-    drafted: int
-    auto_approved: int
+    """Result of the drafting stage."""
+
+    drafted: int  # waiting for your review
+    auto_approved: int  # approved automatically because the score was high enough
     failed: int
 
 
 class Pipeline:
-    """Orchestrates jobpilot stages around the repository."""
+    """Orchestrates jobpilot stages around the repository.
+
+    Stages in order: discover -> screen -> match -> draft -> send -> export.
+    Each one reads jobs in one status and writes the next status.
+    """
 
     def __init__(self, ctx: AppContext) -> None:
         self._ctx = ctx
         self._repo = ctx.repo
 
     def discover(self, criteria: SearchCriteria) -> int:
-        """Fetch postings from all configured sources, enrich, and store unseen ones."""
+        """Fetch postings from all configured sources, enrich, and store unseen ones.
+
+        Returns how many new jobs were saved. Jobs are streamed, so they are not all held in memory.
+        """
 
         def _stream() -> Iterator[JobPosting]:
             for source in build_sources(self._ctx.settings.sources):
@@ -64,7 +80,7 @@ class Pipeline:
         return self._repo.add_new(_stream(), key_fn=build_dedupe_key)
 
     def screen(self, criteria: SearchCriteria) -> ScreenReport:
-        """Enrich NEW jobs and apply hard filter rules before any AI call."""
+        """Enrich NEW jobs and apply hard filter rules before any AI call. No AI cost here."""
         cfg = self._ctx.settings.filters
         recent = self._repo.companies_applied_since(days=cfg.skip_company_applied_within_days)
         rules = build_rules(cfg, criteria, recent)
@@ -91,7 +107,12 @@ class Pipeline:
         *,
         min_llm_score: int | None = None,
     ) -> MatchReport:
-        """Pre-score SCREENED jobs with embeddings, then score top candidates with the LLM."""
+        """Pre-score SCREENED jobs with embeddings, then score the rest with the LLM.
+
+        Step 1: embed each job and compare it with every CV. Jobs below
+        embed_threshold are marked LOW_MATCH without an AI call.
+        Step 2: the AI scores the remaining jobs, up to max_llm_calls_per_run.
+        """
         jobs = self._repo.list_by_status(JobStatus.SCREENED)
         if not jobs:
             return MatchReport(pre_filtered=0, llm_scored=0, matched=[])
@@ -171,7 +192,7 @@ class Pipeline:
 
     def draft(self, profile_name: str = "default") -> DraftReport:
         """Generate email drafts for MATCHED jobs; auto-approve if score meets threshold."""
-        # Postings without an email stay MATCHED for `jobpilot portal`.
+        # Postings without an email stay MATCHED; they are handled by the portal flow instead.
         jobs = [j for j in self._repo.list_by_status(JobStatus.MATCHED) if j.posting.emails]
         if not jobs:
             return DraftReport(drafted=0, auto_approved=0, failed=0)
@@ -213,7 +234,7 @@ class Pipeline:
         return DraftReport(drafted=drafted, auto_approved=auto_approved, failed=failed)
 
     def send(self, *, live: bool, max_count: int | None = None) -> SendReport:
-        """Send or dry-run preview approved applications."""
+        """Send approved applications, or preview them when live is False."""
         return self._ctx.applier.send_approved(live=live, max_count=max_count)
 
     def export(self) -> ExportResult:

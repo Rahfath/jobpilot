@@ -39,8 +39,9 @@ app = typer.Typer(
     ),
     no_args_is_help=True,
 )
-console = Console()
+console = Console()  # shared Rich console for all coloured output and tables
 
+# Starter profile written by `jobpilot init`. The user edits it to add their details.
 _DEFAULT_PROFILE_YAML = """\
 name: Your Name
 email: you@example.com
@@ -56,6 +57,8 @@ resumes:                            # variant name -> PDF in this folder
   it: cv_it.pdf
 """
 
+# Starter .env written by `jobpilot init` if .env.example is missing.
+# Nested settings use "__", e.g. JOBPILOT_SMTP__USER sets smtp.user.
 _DEFAULT_ENV = """\
 JOBPILOT_LLM__API_KEY=
 JOBPILOT_SMTP__USER=you@gmail.com
@@ -65,10 +68,13 @@ JOBPILOT_SMTP__APP_PASSWORD=    # 16-character Gmail app password, needs 2-Step 
 
 @dataclass
 class _CliState:
+    """Values shared by every command, set by the top-level --profile option."""
+
     profile: str = "default"
 
 
 def _get_profile(ctx: typer.Context) -> str:
+    """Return the profile chosen with --profile (or 'default')."""
     obj = ctx.obj
     if isinstance(obj, _CliState):
         return obj.profile
@@ -86,10 +92,14 @@ def main(
     ),
 ) -> None:
     """jobpilot CLI."""
-    ctx.obj = _CliState(profile=profile)
+    ctx.obj = _CliState(profile=profile)  # pass the profile choice to the commands
 
 
 def _copy_or_write(source: Path, dest: Path, fallback: str, *, force: bool) -> str:
+    """Copy a template file to dest, or write the fallback text if the template is missing.
+
+    Returns "exists" and changes nothing if dest is already there (unless force is True).
+    """
     if dest.exists() and not force:
         return "exists"
     if source.is_file():
@@ -150,7 +160,7 @@ def init(
     settings = load_settings()
     setup_logging(settings.logs_dir)
     app_ctx = AppContext(settings)
-    app_ctx.repo.ping()
+    app_ctx.repo.ping()  # creates the database file and tables
     results.append((settings.database_url, "initialized"))
 
     table = Table(title="jobpilot init")
@@ -169,6 +179,7 @@ def doctor(ctx: typer.Context) -> None:
     has_failure = False
 
     def record(name: str, status: str, detail: str) -> None:
+        """Store one check result. Any FAIL makes the command exit with code 1."""
         nonlocal has_failure
         if status == "FAIL":
             has_failure = True
@@ -263,6 +274,7 @@ def discover(
     settings = load_settings()
     setup_logging(settings.logs_dir)
 
+    # Command-line values win; anything not given falls back to config.yaml.
     resolved_country: str | None
     if country is None:
         resolved_country = settings.search.country
@@ -408,6 +420,10 @@ def status(
 
 
 def _interactive_review(app_ctx: AppContext) -> tuple[int, int]:
+    """Show each drafted email and ask approve / edit / skip / quit.
+
+    Returns (approved count, skipped count). Approved jobs move to APPROVED, ready to send.
+    """
     jobs = app_ctx.repo.list_by_status(JobStatus.DRAFTED)
     if not jobs:
         console.print("[yellow]No drafted applications waiting for review.[/yellow]")
@@ -444,6 +460,7 @@ def _interactive_review(app_ctx: AppContext) -> tuple[int, int]:
                 approved += 1
                 break
             if choice in {"e", "edit"}:
+                # Opens your text editor with the subject on the first line, then saves changes.
                 edited = click.edit(f"Subject: {subject}\n\n{body}")
                 if edited is not None:
                     lines = edited.splitlines()
@@ -596,6 +613,8 @@ def portal(
     ]
 
     def build_application(job: JobRecord) -> PortalApplication:
+        """Collect the candidate's details and CV for one job, ready to type into a form."""
+        # Use the CV the matcher picked, or the first CV if none is recorded.
         rel = profile.resumes.get(job.cv_variant or "") or next(iter(profile.resumes.values()))
         resume = settings.profiles_dir / profile_name / rel
         try:
@@ -614,6 +633,7 @@ def portal(
         )
 
     def confirm(job: JobRecord) -> str:
+        """Pause so you can check the filled form. Returns submit, skip or quit."""
         console.print(
             Panel(
                 f"{job.posting.title} @ {job.posting.company}\n{job.posting.url}\n\n"
@@ -671,11 +691,14 @@ def run(
     settings = load_settings()
     setup_logging(settings.logs_dir)
 
+    # Lock file: a second run started while this one is going fails at once (timeout=0).
     lock_path = Path("data/jobpilot.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     lock = FileLock(str(lock_path), timeout=0)
     try:
         with lock:
+            # Where the answers come from: --last reuses the previous run, --yes uses config
+            # defaults with no questions, otherwise the questions are asked and saved.
             defaults = load_last_run() or default_answers(settings)
             if last:
                 answers = defaults
@@ -750,6 +773,7 @@ def run(
 
 
 def _check_llm(settings: Settings, record: Callable[[str, str, str], None]) -> None:
+    """Doctor check: the AI key is set, and the provider accepts it (lists its models)."""
     api_key = settings.llm.api_key.get_secret_value().strip() if settings.llm.api_key else ""
     is_local = "localhost" in settings.llm.base_url or "127.0.0.1" in settings.llm.base_url
     if not api_key and not is_local:
@@ -769,7 +793,8 @@ def _check_llm(settings: Settings, record: Callable[[str, str, str], None]) -> N
 
 
 def _check_smtp(settings: Settings, record: Callable[[str, str, str], None]) -> None:
-    user = settings.smtp.user.strip()
+    """Doctor check: logs in to the email server once, without sending anything."""
+    user =settings.smtp.user.strip()
     password = settings.smtp.app_password.get_secret_value().strip()
     if not user or not password:
         record(

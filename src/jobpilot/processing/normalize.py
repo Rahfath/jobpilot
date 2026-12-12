@@ -1,4 +1,7 @@
-"""Text normalization and deterministic deduplication keys."""
+"""Text normalization and deterministic deduplication keys.
+
+Normalizing first means "ACME  Ltd " and "acme ltd" are treated as the same company.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +11,7 @@ from jobpilot.core.models import JobPosting
 
 
 def clean_whitespace(text: str) -> str:
-    """Collapse runs of whitespace into single spaces."""
+    """Collapse runs of whitespace (spaces, tabs, new lines) into single spaces."""
     return " ".join(text.split())
 
 
@@ -29,7 +32,10 @@ def normalize_posting(posting: JobPosting) -> JobPosting:
 
 
 def build_dedupe_key(posting: JobPosting) -> str:
-    """Build a stable SHA-256 key from company + title + primary email or URL."""
+    """Build a stable SHA-256 key from company + title + primary email or URL.
+
+    The same job seen on two runs gives the same key, so it is stored only once.
+    """
     contact = (
         posting.emails[0].strip().casefold()
         if posting.emails

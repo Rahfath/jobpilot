@@ -36,10 +36,12 @@ COLUMNS: tuple[str, ...] = (
     "Notes",
 )
 
+# Visual style of the spreadsheet: dark blue header, blue underlined links.
 _HEADER_FILL = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
 _HEADER_FONT = Font(bold=True, color="FFFFFF")
 _LINK_FONT = Font(color="0563C1", underline="single")
 
+# Row colour for each status, so you can scan the Status column at a glance.
 _STATUS_FILLS: dict[JobStatus, PatternFill] = {
     JobStatus.APPLIED: PatternFill(start_color="D9EAD3", end_color="D9EAD3", fill_type="solid"),
     JobStatus.APPROVED: PatternFill(start_color="CFE2F3", end_color="CFE2F3", fill_type="solid"),
@@ -54,19 +56,23 @@ _STATUS_FILLS: dict[JobStatus, PatternFill] = {
     JobStatus.SKIPPED: PatternFill(start_color="EFEFEF", end_color="EFEFEF", fill_type="solid"),
 }
 
+# Which statuses go on the "Applied" and "Rejected" sheets. Everything else goes on "Matched".
 _APPLIED_STATUSES = {JobStatus.APPLIED, JobStatus.SENDING, JobStatus.FAILED}
 _REJECTED_STATUSES = {JobStatus.FILTERED_OUT, JobStatus.LOW_MATCH}
 
 
 @dataclass(frozen=True)
 class ExportResult:
-    path: Path
-    fallback_used: bool
-    sheet_counts: dict[str, int]
-    synced_edits: int
+    """What the export did: where the file went and what was in it."""
+
+    path: Path  # where the file was written (may be a timestamped copy)
+    fallback_used: bool  # True if the normal file was locked and a copy was written
+    sheet_counts: dict[str, int]  # rows per sheet
+    synced_edits: int  # how many of your My status / Notes edits were saved back
 
 
 def _clean_cell_text(value: object) -> str | None:
+    """Trim a spreadsheet cell; empty cells become None."""
     if value is None:
         return None
     text = str(value).strip()
@@ -74,7 +80,10 @@ def _clean_cell_text(value: object) -> str | None:
 
 
 def read_user_edits(xlsx_path: Path) -> dict[int, tuple[str | None, str | None]]:
-    """Read `My status` and `Notes` keyed by `Job ID` from an existing workbook."""
+    """Read `My status` and `Notes` keyed by `Job ID` from an existing workbook.
+
+    Looks at every sheet, so edits made on any sheet are picked up.
+    """
     if not xlsx_path.is_file():
         return {}
 
@@ -86,7 +95,7 @@ def read_user_edits(xlsx_path: Path) -> dict[int, tuple[str | None, str | None]]
             if not rows:
                 continue
             headers = [str(h).strip() if h is not None else "" for h in rows[0]]
-            if "Job ID" not in headers:
+            if "Job ID" not in headers:  # skip sheets that are not job tables
                 continue
             id_idx = headers.index("Job ID")
             my_idx = headers.index("My status") if "My status" in headers else None
@@ -119,6 +128,7 @@ def read_user_edits(xlsx_path: Path) -> dict[int, tuple[str | None, str | None]]
 
 
 def _write_sheet(ws: Worksheet, jobs: list[JobRecord]) -> None:
+    """Fill one sheet: header row, one row per job, links, colours, widths."""
     ws.append(list(COLUMNS))
     for col_idx in range(1, len(COLUMNS) + 1):
         cell = ws.cell(row=1, column=col_idx)
@@ -165,8 +175,8 @@ def _write_sheet(ws: Worksheet, jobs: list[JobRecord]) -> None:
         if fill is not None:
             ws.cell(row=row_idx, column=status_col).fill = fill
 
-    ws.freeze_panes = "A2"
-    ws.auto_filter.ref = ws.dimensions
+    ws.freeze_panes = "A2"  # keep the header row visible while scrolling
+    ws.auto_filter.ref = ws.dimensions  # add filter buttons to the header
 
     for col_idx in range(1, len(COLUMNS) + 1):
         letter = get_column_letter(col_idx)
@@ -178,7 +188,10 @@ def _write_sheet(ws: Worksheet, jobs: list[JobRecord]) -> None:
 
 
 def export_applications(repo: JobRepository, xlsx_path: Path) -> ExportResult:
-    """Sync user edits from xlsx_path into SQLite, then rebuild applications.xlsx."""
+    """Sync user edits from xlsx_path into SQLite, then rebuild applications.xlsx.
+
+    Order matters: your edits are read first, so the rebuild does not overwrite them.
+    """
     synced_edits = 0
     if xlsx_path.is_file():
         try:
@@ -213,7 +226,7 @@ def export_applications(repo: JobRepository, xlsx_path: Path) -> ExportResult:
     fallback_used = False
     try:
         wb.save(target_path)
-    except PermissionError:
+    except PermissionError:  # the file is open in Excel, so Windows will not let us overwrite it
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         target_path = xlsx_path.with_name(f"{xlsx_path.stem}_{stamp}{xlsx_path.suffix}")
         wb.save(target_path)

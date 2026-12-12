@@ -13,7 +13,7 @@ from jobpilot.infra.llm import LLMClient
 
 log = logging.getLogger(__name__)
 
-# Lists visible, editable fields with a selector that is unique enough to fill them.
+# Runs in the browser. Lists visible, editable fields with a selector that is unique enough to fill them.
 _COLLECT_FIELDS_JS = """
 () => {
   const out = [];
@@ -39,15 +39,21 @@ visa status or work history; leave anything else out and the candidate will fill
 
 
 class _Fill(BaseModel):
+    """One field the AI wants to fill: which element, and with what text."""
+
     selector: str
     value: str
 
 
 class _FormPlan(BaseModel):
+    """The AI's full answer: a list of fills."""
+
     fills: list[_Fill] = Field(default_factory=list)
 
 
 class GenericAdapter:
+    """Works on any form: the AI decides which field gets which fact."""
+
     name = "generic"
 
     def __init__(self, llm: LLMClient) -> None:
@@ -60,6 +66,7 @@ class GenericAdapter:
         return url
 
     def fill(self, page: FormPage, application: PortalApplication) -> None:
+        """Ask the AI which fields to fill, then fill only the ones it names on this page."""
         fields = page.evaluate(_COLLECT_FIELDS_JS)
         if not isinstance(fields, list) or not fields:
             log.warning("Generic adapter found no form fields")
@@ -80,12 +87,14 @@ class GenericAdapter:
             schema=_FormPlan,
         )
         for item in plan.fills:
-            if item.selector in allowed and item.value.strip():  # never trust invented selectors
+            # Ignore any selector the AI made up that is not on the page.
+            if item.selector in allowed and item.value.strip():
                 page.fill(item.selector, item.value)
         if page.query_selector("input[type='file']") is not None:
             page.set_input_files("input[type='file']", str(application.resume))
 
     def submit(self, page: FormPage) -> None:
+        """Click the first generic submit button found."""
         for selector in ("button[type='submit']", "input[type='submit']"):
             if page.query_selector(selector) is not None:
                 page.click(selector)

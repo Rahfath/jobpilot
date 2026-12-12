@@ -8,6 +8,8 @@ from jobpilot.delivery.portal.base import SelectorAdapter
 
 
 class LeverAdapter(SelectorAdapter):
+    """Fills Lever forms. Each field lists selectors to try, in order."""
+
     name = "lever"
     text_fields = {
         "name": ("input[name='name']",),

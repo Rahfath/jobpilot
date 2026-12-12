@@ -1,4 +1,8 @@
-"""Data access layer: all database queries live here and return domain records."""
+"""Data access layer: all database queries live here and return domain records.
+
+Other code never writes SQL or touches JobRow directly. It calls methods on
+JobRepository, which hands back JobRecord objects.
+"""
 
 from __future__ import annotations
 
@@ -24,13 +28,18 @@ from jobpilot.infra.tables import JobRow
 
 
 def _default_dedupe_key(posting: JobPosting) -> str:
-    """Fallback deterministic key from company + title + email or URL."""
+    """Fallback deterministic key from company + title + email or URL.
+
+    The same job found twice gives the same key, so the database rejects the duplicate.
+    The key is a SHA-256 hash, so it is always the same length.
+    """
     contact = posting.emails[0].lower() if posting.emails else (posting.url or "").strip().lower()
     raw = f"{posting.company.strip().casefold()}|{posting.title.strip().casefold()}|{contact}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def _to_row(posting: JobPosting, dedupe_key: str) -> JobRow:
+    """Convert a JobPosting into a new database row with status NEW."""
     return JobRow(
         dedupe_key=dedupe_key,
         source=posting.source,
@@ -39,7 +48,7 @@ def _to_row(posting: JobPosting, dedupe_key: str) -> JobRow:
         description=posting.description,
         location=posting.location,
         url=posting.url,
-        emails_json=json.dumps(posting.emails),
+        emails_json=json.dumps(posting.emails),  # lists are stored as JSON text
         date_posted=posting.date_posted,
         work_type=posting.work_type.value,
         status=JobStatus.NEW.value,
@@ -47,6 +56,7 @@ def _to_row(posting: JobPosting, dedupe_key: str) -> JobRow:
 
 
 def _to_record(row: JobRow) -> JobRecord:
+    """Convert a database row into a JobRecord, rebuilding the posting and draft."""
     emails: list[str] = json.loads(row.emails_json) if row.emails_json else []
     matched_skills: list[str] = (
         json.loads(row.matched_skills_json) if row.matched_skills_json else []
@@ -65,6 +75,7 @@ def _to_record(row: JobRow) -> JobRecord:
         date_posted=row.date_posted,
         work_type=WorkType(row.work_type),
     )
+    # A draft exists only when all four of its fields were saved.
     draft: EmailDraft | None = None
     if row.draft_to and row.draft_subject and row.draft_body and row.draft_attachment:
         draft = EmailDraft(
@@ -95,6 +106,11 @@ def _to_record(row: JobRow) -> JobRecord:
 
 
 class JobRepository:
+    """Every read and write of the jobs table goes through this class.
+
+    Each method opens its own short session, does one job, and closes it.
+    """
+
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._session_factory = session_factory
 
@@ -114,7 +130,10 @@ class JobRepository:
             return str(mode)
 
     def add_if_new(self, posting: JobPosting, dedupe_key: str | None = None) -> bool:
-        """Insert a posting if its dedupe key has not been seen before."""
+        """Insert a posting if its dedupe key has not been seen before.
+
+        Returns True if it was inserted, False if it already existed.
+        """
         key = dedupe_key or _default_dedupe_key(posting)
         row = _to_row(posting, key)
         with self._session_factory() as session:
@@ -122,7 +141,7 @@ class JobRepository:
             try:
                 session.commit()
                 return True
-            except IntegrityError:
+            except IntegrityError:  # the unique dedupe_key already exists
                 session.rollback()
                 return False
 
@@ -133,25 +152,30 @@ class JobRepository:
         key_fn: Callable[[JobPosting], str] | None = None,
         batch_size: int = 50,
     ) -> int:
-        """Insert only unseen postings in batches and return the count added."""
+        """Insert only unseen postings in batches and return the count added.
+
+        Duplicates inside the same batch are skipped in memory first; duplicates
+        from earlier runs are rejected by the database's unique key.
+        """
         compute_key = key_fn or _default_dedupe_key
         added = 0
         seen_in_batch: set[str] = set()
         batch: list[JobRow] = []
 
         def flush(rows: list[JobRow]) -> int:
+            """Write one batch. Each row gets its own savepoint, so one bad row does not undo the rest."""
             if not rows:
                 return 0
             inserted = 0
             with self._session_factory() as session:
                 for row in rows:
                     try:
-                        with session.begin_nested():
+                        with session.begin_nested():  # savepoint for this row
                             session.add(row)
                             session.flush()
                         inserted += 1
                     except IntegrityError:
-                        pass
+                        pass  # already in the database; skip it
                 session.commit()
             return inserted
 
@@ -166,10 +190,11 @@ class JobRepository:
                 batch.clear()
                 seen_in_batch.clear()
 
-        added += flush(batch)
+        added += flush(batch)  # write whatever is left over
         return added
 
     def list_by_status(self, status: JobStatus, limit: int | None = None) -> list[JobRecord]:
+        """Return jobs in one pipeline stage, oldest first."""
         with self._session_factory() as session:
             stmt = select(JobRow).where(JobRow.status == status.value).order_by(JobRow.id.asc())
             if limit is not None:
@@ -184,6 +209,7 @@ class JobRepository:
         *,
         reason: str | None = None,
     ) -> None:
+        """Change a job's stage and record why (the reason is shown in `jobpilot status`)."""
         with self._session_factory() as session:
             row = session.get(JobRow, job_id)
             if row is None:
@@ -194,6 +220,7 @@ class JobRepository:
             session.commit()
 
     def count_by_status(self) -> dict[JobStatus, int]:
+        """Count jobs per stage, for the summary in `jobpilot status`."""
         with self._session_factory() as session:
             rows = session.execute(
                 select(JobRow.status, func.count(JobRow.id)).group_by(JobRow.status)
@@ -234,7 +261,11 @@ class JobRepository:
         match_result: MatchResult | None = None,
         reason: str | None = None,
     ) -> None:
-        """Persist embedding pre-score and optional LLM match verdict."""
+        """Persist embedding pre-score and optional LLM match verdict.
+
+        The AI fields are only written when a verdict exists. Jobs that were
+        dropped before the AI step never get them.
+        """
         with self._session_factory() as session:
             row = session.get(JobRow, job_id)
             if row is None:
@@ -302,7 +333,7 @@ class JobRepository:
             return [_to_record(row) for row in session.scalars(stmt).all()]
 
     def count_applied_since(self, *, hours: int) -> int:
-        """Count applications sent within the rolling N-hour window."""
+        """Count applications sent within the rolling N-hour window (used for the daily cap)."""
         cutoff = datetime.now(UTC) - timedelta(hours=hours)
         with self._session_factory() as session:
             stmt = select(func.count(JobRow.id)).where(
@@ -335,7 +366,10 @@ class JobRepository:
         self,
         updates: dict[int, tuple[str | None, str | None]],
     ) -> int:
-        """Persist My status and Notes read back from applications.xlsx."""
+        """Persist My status and Notes read back from applications.xlsx.
+
+        Only rows whose values actually changed are written. Returns how many changed.
+        """
         if not updates:
             return 0
         changed = 0

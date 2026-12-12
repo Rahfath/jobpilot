@@ -14,23 +14,29 @@ from jobpilot.infra.repository import JobRepository
 
 log = logging.getLogger(__name__)
 
+# Opens a browser page for an adapter name. Returns a context manager that closes it.
 OpenPage = Callable[[str], AbstractContextManager[FormPage]]
 Confirm = Callable[[JobRecord], str]  # returns "submit", "skip" or "quit"
 
 
 @dataclass
 class PortalReport:
+    """Counts shown at the end of a portal session."""
+
     applied: int = 0
     skipped: int = 0
     failed: int = 0
-    unsupported: int = 0
+    unsupported: int = 0  # URL not recognised by any adapter
 
 
 def pick_adapter(adapters: Sequence[PortalAdapter], url: str) -> PortalAdapter | None:
+    """Return the first adapter that can handle this URL, or None."""
     return next((a for a in adapters if a.can_handle(url)), None)
 
 
 class PortalApplier:
+    """Runs the fill-pause-submit flow for each job that has a portal URL."""
+
     def __init__(
         self,
         adapters: Sequence[PortalAdapter],
@@ -41,13 +47,14 @@ class PortalApplier:
         self._adapters = adapters
         self._repo = repo
         self._open_page = open_page
-        self._confirm = confirm
+        self._confirm = confirm  # asks you what to do after the form is filled
 
     def apply(
         self,
         jobs: Sequence[JobRecord],
         build_application: Callable[[JobRecord], PortalApplication],
     ) -> PortalReport:
+        """Walk through the jobs one by one. Each failure is contained to its own job."""
         report = PortalReport()
         for job in jobs:
             url = job.posting.url
@@ -59,8 +66,8 @@ class PortalApplier:
                 application = build_application(job)
                 with self._open_page(adapter.name) as page:
                     page.goto(adapter.apply_url(url))
-                    adapter.fill(page, application)
-                    decision = self._confirm(job)
+                    adapter.fill(page, application)  # the form is filled, nothing is sent yet
+                    decision = self._confirm(job)  # you check the page here
                     if decision == "quit":
                         break
                     if decision != "submit":
