@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Dashboard - jobpilot{% endblock %}
+
+{% block content %}
+  {% include "partials/worker_panel.html" %}
+
+  <div class="stats-grid">
+    <div class="stat-card">
+      <div class="stat-label">Found</div>
+      <div class="stat-value">{{ counts.found }}</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Matched</div>
+      <div class="stat-value">{{ counts.matched }}</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Waiting for your approval</div>
+      <div class="stat-value">
+        <a href="/jobs?tab=waiting" style="text-decoration: none; color: inherit;">{{ counts.waiting }}</a>
+      </div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Approved to send</div>
+      <div class="stat-value">
+        <a href="/jobs?tab=approved" style="text-decoration: none; color: inherit;">{{ counts.approved }}</a>
+      </div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Sent today</div>
+      <div class="stat-value">{{ counts.sent_today }} of {{ counts.daily_cap }}</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top: 0;">Live feed</h3>
+    <ul id="live-feed" class="feed-list">
+      {% if events %}
+        {% for ev in events %}
+          <li class="feed-item">
+            <span class="feed-time">{{ ev.timestamp }}</span>
+            <span>{{ ev.message }}</span>
+          </li>
+        {% endfor %}
+      {% else %}
+        <li id="feed-empty" class="feed-item muted">No activity yet. Click "Start monitoring" to begin finding jobs.</li>
+      {% endif %}
+    </ul>
+  </div>
+
+  <script>
+    (function () {
+      const feed = document.getElementById("live-feed");
+      if (!feed || typeof EventSource === "undefined") return;
+      const seen = new Set();
+      const source = new EventSource("/events");
+      source.onmessage = function (event) {
+        try {
+          const data = JSON.parse(event.data);
+          if (seen.has(data.seq)) return;
+          seen.add(data.seq);
+          const empty = document.getElementById("feed-empty");
+          if (empty) empty.remove();
+          const li = document.createElement("li");
+          li.className = "feed-item";
+          const t = document.createElement("span");
+          t.className = "feed-time";
+          t.textContent = data.time;
+          const m = document.createElement("span");
+          m.textContent = data.message;
+          li.appendChild(t);
+          li.appendChild(m);
+          feed.prepend(li);
+          while (feed.children.length > 50) {
+            feed.removeChild(feed.lastChild);
+          }
+        } catch (_) {}
+      };
+    })();
+  </script>
+{% endblock %}

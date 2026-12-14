@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Jobs - jobpilot{% endblock %}
+
+{% block content %}
+  <div class="card">
+    <div class="worker-row">
+      <div>
+        <h2 style="margin: 0 0 0.25rem 0;">Jobs</h2>
+        <p class="muted" style="margin: 0;">
+          Sent today: <strong>{{ sent_today }} of {{ daily_cap }}</strong> daily limit
+          &middot;
+          {% if dry_run %}
+            Practice mode is on (clicking Send will only preview)
+          {% else %}
+            Live mode is on (clicking Send will send real emails)
+          {% endif %}
+        </p>
+      </div>
+      <div>
+        <button class="btn btn-primary"
+                hx-post="/jobs/send"
+                hx-target="#send-result"
+                hx-swap="innerHTML"
+                {% if not dry_run %}
+                hx-confirm="Send approved emails now? Real emails will be delivered up to your daily limit ({{ daily_cap }}/day)."
+                {% endif %}>
+          Send approved now
+        </button>
+      </div>
+    </div>
+    <div id="send-result" style="margin-top: 0.75rem;"></div>
+  </div>
+
+  <div class="tabs">
+    <a class="tab {% if active_tab == 'waiting' %}active{% endif %}" href="/jobs?tab=waiting">
+      Waiting for your approval ({{ tab_counts.waiting }})
+    </a>
+    <a class="tab {% if active_tab == 'approved' %}active{% endif %}" href="/jobs?tab=approved">
+      Approved ({{ tab_counts.approved }})
+    </a>
+    <a class="tab {% if active_tab == 'sent' %}active{% endif %}" href="/jobs?tab=sent">
+      Sent ({{ tab_counts.sent }})
+    </a>
+    <a class="tab {% if active_tab == 'rejected' %}active{% endif %}" href="/jobs?tab=rejected">
+      Not a match ({{ tab_counts.rejected }})
+    </a>
+  </div>
+
+  {% if jobs %}
+    {% for job in jobs %}
+      {% include "partials/job_card.html" %}
+    {% endfor %}
+  {% else %}
+    <div class="card muted">
+      No jobs in this list right now.
+    </div>
+  {% endif %}
+{% endblock %}

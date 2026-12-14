@@ -28,6 +28,11 @@ dependencies = [
 
 [project.optional-dependencies]
 portal = ["playwright>=1.49.0"]
+ui = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.34.0",
+    "python-multipart>=0.0.20",
+]
 
 [project.scripts]
 jobpilot = "jobpilot.cli.app:app"

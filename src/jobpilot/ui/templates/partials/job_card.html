@@ -1,0 +1,80 @@
+<div id="job-card-{{ job.id }}" class="card">
+  {% if saved_message %}
+    <div class="notice notice-ok">{{ saved_message }}</div>
+  {% endif %}
+  <div class="worker-row">
+    <div>
+      <h3 style="margin: 0;">{{ job.posting.title }}</h3>
+      <div class="muted">
+        {{ job.posting.company }}
+        {% if job.posting.location %} &middot; {{ job.posting.location }}{% endif %}
+        &middot; Source: {{ job.posting.source }}
+        {% if job.posting.url %}
+          &middot; <a href="{{ job.posting.url }}" target="_blank" rel="noopener noreferrer">View posting</a>
+        {% endif %}
+      </div>
+    </div>
+    <div>
+      {% if job.match_score is not none %}
+        <span class="badge badge-ok">Match: {{ job.match_score }}/100</span>
+      {% endif %}
+      {% if job.cv_variant %}
+        <span class="badge">CV: {{ job.cv_variant }}</span>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if job.match_reason %}
+    <p style="margin: 0.65rem 0 0.25rem 0;"><strong>Why it matched:</strong> {{ job.match_reason }}</p>
+  {% endif %}
+  {% if job.missing_skills %}
+    <p class="muted" style="margin: 0 0 0.5rem 0;">
+      <strong>Missing skills:</strong> {{ job.missing_skills | join(", ") }}
+    </p>
+  {% endif %}
+  {% if job.status_reason and active_tab == "rejected" %}
+    <p class="muted" style="margin: 0.5rem 0 0 0;"><strong>Reason:</strong> {{ job.status_reason }}</p>
+  {% endif %}
+
+  {% if job.draft %}
+    <div class="email-preview"><strong>To:</strong> {{ job.draft.to }}
+<strong>Subject:</strong> {{ job.draft.subject }}
+<strong>Attachment:</strong> {{ job.draft.attachment.name }}
+
+{{ job.draft.body }}</div>
+  {% endif %}
+
+  {% if active_tab == "waiting" and job.draft %}
+    <div class="actions">
+      <button class="btn btn-primary"
+              hx-post="/jobs/{{ job.id }}/approve"
+              hx-target="#job-card-{{ job.id }}"
+              hx-swap="outerHTML">
+        Approve
+      </button>
+      <button class="btn"
+              type="button"
+              onclick="document.getElementById('edit-form-{{ job.id }}').hidden = !document.getElementById('edit-form-{{ job.id }}').hidden;">
+        Edit
+      </button>
+      <button class="btn"
+              hx-post="/jobs/{{ job.id }}/skip"
+              hx-target="#job-card-{{ job.id }}"
+              hx-swap="outerHTML">
+        Skip
+      </button>
+    </div>
+
+    <form id="edit-form-{{ job.id }}" hidden style="margin-top: 0.85rem;"
+          hx-post="/jobs/{{ job.id }}/edit"
+          hx-target="#job-card-{{ job.id }}"
+          hx-swap="outerHTML">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <label for="subject-{{ job.id }}">Email subject</label>
+      <input id="subject-{{ job.id }}" type="text" name="subject" value="{{ job.draft.subject }}" required>
+      <label for="body-{{ job.id }}">Email body</label>
+      <textarea id="body-{{ job.id }}" name="body" rows="6" required>{{ job.draft.body }}</textarea>
+      <button class="btn btn-primary" type="submit">Save changes</button>
+    </form>
+  {% endif %}
+</div>

@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import random
 import shutil
-import smtplib
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,7 +14,6 @@ from typing import Annotated
 import click
 import typer
 from filelock import FileLock, Timeout
-from openai import OpenAI
 from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
@@ -30,10 +28,21 @@ from jobpilot.cli.wizard import (
 )
 from jobpilot.context import AppContext
 from jobpilot.core.config import Settings, load_profile, load_settings
-from jobpilot.core.errors import ConfigError, ProfileError
+from jobpilot.core.diagnostics import (
+    DiagnosticCheck,
+    run_diagnostics,
+)
+from jobpilot.core.diagnostics import (
+    check_llm as _diag_check_llm,
+)
+from jobpilot.core.diagnostics import (
+    check_smtp as _diag_check_smtp,
+)
 from jobpilot.core.logging import setup_logging
 from jobpilot.core.models import EmailDraft, JobRecord, JobStatus, SearchCriteria, WorkType
-from jobpilot.pipeline.runner import DraftReport, MatchReport, Pipeline, ScreenReport
+from jobpilot.pipeline.cycle import CycleResult, run_cycle_stages
+from jobpilot.pipeline.review import approve_job, edit_draft, skip_job
+from jobpilot.pipeline.runner import Pipeline
 from jobpilot.sources import build_sources
 
 # Looked up through the module so tests can replace it and skip real waiting.
@@ -183,59 +192,28 @@ def init(
 def doctor(ctx: typer.Context) -> None:
     """Check config, CV files, database, SMTP login, and LLM key."""
     profile_name = _get_profile(ctx)
-    checks: list[tuple[str, str, str]] = []
-    has_failure = False
 
-    def record(name: str, status: str, detail: str) -> None:
-        """Store one check result. Any FAIL makes the command exit with code 1."""
-        nonlocal has_failure
-        if status == "FAIL":
-            has_failure = True
-        checks.append((name, status, detail))
+    def _adapter(
+        fn: Callable[[Settings, Callable[[str, str, str], None]], None],
+    ) -> Callable[[Settings], DiagnosticCheck]:
+        def _run(settings: Settings) -> DiagnosticCheck:
+            captured: list[DiagnosticCheck] = []
 
-    settings: Settings | None = None
-    config_path = Path("config.yaml")
-    if not config_path.is_file():
-        record("Config (config.yaml)", "FAIL", "Missing config.yaml. Run `jobpilot init` first.")
-    else:
-        try:
-            settings = load_settings(config_path=config_path)
-            setup_logging(settings.logs_dir)
-            record("Config (config.yaml)", "PASS", f"Loaded (model={settings.llm.model})")
-        except ConfigError as exc:
-            record("Config (config.yaml)", "FAIL", str(exc))
+            def rec(name: str, status: str, detail: str) -> None:
+                st = status if status in ("PASS", "WARN", "FAIL") else "FAIL"
+                captured.append(DiagnosticCheck(name=name, status=st, detail=detail))  # type: ignore[arg-type]
 
-    if settings is not None:
-        try:
-            app_ctx = AppContext(settings)
-            if app_ctx.repo.ping():
-                mode = app_ctx.repo.journal_mode()
-                record("Database", "PASS", f"Connected (journal_mode={mode})")
-            else:
-                record("Database", "FAIL", "Database ping returned false")
-        except Exception as exc:
-            record("Database", "FAIL", str(exc))
+            fn(settings, rec)
+            return captured[0]
 
-        try:
-            profile = load_profile(profile_name, settings.profiles_dir)
-            record("Profile", "PASS", f"Loaded '{profile_name}' ({profile.name})")
-            if not profile.resumes:
-                record("CV files", "WARN", "No resumes configured in profile.yaml")
-            else:
-                missing: list[str] = []
-                for variant, rel_path in profile.resumes.items():
-                    pdf_path = settings.profiles_dir / profile_name / rel_path
-                    if not pdf_path.is_file():
-                        missing.append(f"{variant} ({pdf_path})")
-                if missing:
-                    record("CV files", "FAIL", "Missing PDFs: " + ", ".join(missing))
-                else:
-                    record("CV files", "PASS", f"{len(profile.resumes)} CV PDF(s) found")
-        except ProfileError as exc:
-            record("Profile", "FAIL", str(exc))
+        return _run
 
-        _check_llm(settings, record)
-        _check_smtp(settings, record)
+    results = run_diagnostics(
+        profile_name=profile_name,
+        llm_checker=_adapter(_check_llm),
+        smtp_checker=_adapter(_check_smtp),
+    )
+    has_failure = any(c.status == "FAIL" for c in results)
 
     table = Table(title=f"jobpilot doctor (profile: {profile_name})")
     table.add_column("Check", style="cyan")
@@ -247,8 +225,8 @@ def doctor(ctx: typer.Context) -> None:
         "WARN": "[yellow]WARN[/yellow]",
         "FAIL": "[red]FAIL[/red]",
     }
-    for name, status, detail in checks:
-        table.add_row(name, style_map.get(status, status), detail)
+    for check in results:
+        table.add_row(check.name, style_map.get(check.status, check.status), check.detail)
 
     console.print(table)
     if has_failure:
@@ -464,7 +442,7 @@ def _interactive_review(app_ctx: AppContext) -> tuple[int, int]:
                 typer.prompt("[a]pprove / [e]dit / [s]kip / [q]uit", default="a").strip().lower()
             )
             if choice in {"a", "approve"}:
-                app_ctx.repo.set_status(job.id, JobStatus.APPROVED)
+                approve_job(app_ctx.repo, job.id)
                 approved += 1
                 break
             if choice in {"e", "edit"}:
@@ -477,10 +455,10 @@ def _interactive_review(app_ctx: AppContext) -> tuple[int, int]:
                         body = "\n".join(lines[1:]).lstrip("\n")
                     else:
                         body = edited.strip()
-                    app_ctx.repo.update_draft(job.id, subject=subject, body=body)
+                    edit_draft(app_ctx.repo, job.id, subject=subject, body=body)
                 continue
             if choice in {"s", "skip"}:
-                app_ctx.repo.set_status(job.id, JobStatus.SKIPPED, reason="skipped in review")
+                skip_job(app_ctx.repo, job.id, reason="skipped in review")
                 skipped += 1
                 break
             if choice in {"q", "quit"}:
@@ -801,49 +779,8 @@ def _show_draft(job: JobRecord, draft: EmailDraft, approved: bool) -> None:
         )
 
 
-@dataclass(frozen=True)
-class _CycleResult:
-    """Everything one pass through discover -> draft produced, for the summaries."""
-
-    added: int
-    screen: ScreenReport
-    match: MatchReport
-    draft: DraftReport
-
-
-def _run_stages(
-    pipeline: Pipeline,
-    criteria: SearchCriteria,
-    profile_name: str,
-    min_llm_score: int,
-    *,
-    respect_intervals: bool = False,
-    on_stage: Callable[[str], None] | None = None,
-    on_match: Callable[[JobRecord], None] | None = None,
-    on_draft: Callable[[JobRecord, EmailDraft, bool], None] | None = None,
-) -> _CycleResult:
-    """Run discover -> screen -> match -> draft once. Shared by `run` and `watch`.
-
-    on_stage is told the name of each stage before it starts, so `run` can update its progress bar.
-    on_match and on_draft are called the moment each job is matched or drafted (live display).
-    """
-    notify = on_stage or (lambda _text: None)
-    notify("Discovering jobs...")
-    added = pipeline.discover(criteria, respect_intervals=respect_intervals)
-    notify("Filtering postings...")
-    screen_report = pipeline.screen(criteria)
-    notify("Matching against CVs...")
-    match_report = pipeline.match(
-        profile_name=profile_name, min_llm_score=min_llm_score, on_match=on_match
-    )
-    notify("Drafting application emails...")
-    draft_report = pipeline.draft(profile_name=profile_name, on_draft=on_draft)
-    return _CycleResult(
-        added=added,
-        screen=screen_report,
-        match=match_report,
-        draft=draft_report,
-    )
+_CycleResult = CycleResult
+_run_stages = run_cycle_stages
 
 
 @app.command()
@@ -978,38 +915,39 @@ def watch(
 
 def _check_llm(settings: Settings, record: Callable[[str, str, str], None]) -> None:
     """Doctor check: the AI key is set, and the provider accepts it (lists its models)."""
-    api_key = settings.llm.api_key.get_secret_value().strip() if settings.llm.api_key else ""
-    is_local = "localhost" in settings.llm.base_url or "127.0.0.1" in settings.llm.base_url
-    if not api_key and not is_local:
-        record("LLM API key", "FAIL", "JOBPILOT_LLM__API_KEY is empty in .env")
-        return
-    try:
-        client = OpenAI(
-            base_url=settings.llm.base_url,
-            api_key=api_key or "local",
-            timeout=10.0,
-            max_retries=0,
-        )
-        client.models.list()
-        record("LLM API", "PASS", f"Authenticated against {settings.llm.base_url}")
-    except Exception as exc:
-        record("LLM API", "FAIL", f"Connection/auth failed: {exc}")
+    res = _diag_check_llm(settings)
+    record(res.name, res.status, res.detail)
 
 
 def _check_smtp(settings: Settings, record: Callable[[str, str, str], None]) -> None:
     """Doctor check: logs in to the email server once, without sending anything."""
-    user = settings.smtp.user.strip()
-    password = settings.smtp.app_password.get_secret_value().strip()
-    if not user or not password:
-        record(
-            "SMTP login",
-            "FAIL",
-            "JOBPILOT_SMTP__USER or JOBPILOT_SMTP__APP_PASSWORD is empty in .env",
-        )
-        return
+    res = _diag_check_smtp(settings)
+    record(res.name, res.status, res.detail)
+
+
+@app.command()
+def ui(
+    ctx: typer.Context,
+    port: Annotated[
+        int | None,
+        typer.Option(
+            "--port", min=1, max=65535, help="Port to bind on 127.0.0.1 (auto if omitted)."
+        ),
+    ] = None,
+    no_browser: Annotated[
+        bool,
+        typer.Option("--no-browser", help="Do not open the browser automatically."),
+    ] = False,
+) -> None:
+    """Open the local jobpilot web dashboard in your browser."""
     try:
-        with smtplib.SMTP_SSL(settings.smtp.host, settings.smtp.port, timeout=10) as server:
-            server.login(user, password)
-        record("SMTP login", "PASS", f"Logged in as {user}")
-    except Exception as exc:
-        record("SMTP login", "FAIL", f"SMTP login failed: {exc}")
+        from jobpilot.ui.server import run_ui_server
+    except ImportError as exc:
+        console.print(
+            "[red]The web UI dependencies are not installed.[/red] "
+            "Run [bold]uv sync --extra ui[/bold] first."
+        )
+        raise typer.Exit(code=1) from exc
+
+    profile_name = _get_profile(ctx)
+    run_ui_server(port=port, open_browser=not no_browser, profile_name=profile_name)

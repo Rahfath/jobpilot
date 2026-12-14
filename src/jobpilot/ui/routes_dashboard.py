@@ -1,0 +1,150 @@
+"""Dashboard, worker control, and live SSE event stream routes."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, StreamingResponse
+
+from jobpilot.context import AppContext
+from jobpilot.core.models import JobStatus
+from jobpilot.ui.templating import render_template
+from jobpilot.ui.worker import MonitorWorker
+
+router = APIRouter()
+
+
+def _dashboard_counts(app_ctx: AppContext) -> dict[str, int]:
+    counts = app_ctx.repo.count_by_status()
+    found = sum(counts.values())
+    matched = (
+        counts.get(JobStatus.MATCHED, 0)
+        + counts.get(JobStatus.DRAFTED, 0)
+        + counts.get(JobStatus.APPROVED, 0)
+        + counts.get(JobStatus.APPLIED, 0)
+    )
+    waiting = counts.get(JobStatus.DRAFTED, 0)
+    approved = counts.get(JobStatus.APPROVED, 0)
+    sent_today = app_ctx.repo.count_applied_since(hours=24)
+    return {
+        "found": found,
+        "matched": matched,
+        "waiting": waiting,
+        "approved": approved,
+        "sent_today": sent_today,
+        "daily_cap": app_ctx.settings.sending.daily_cap,
+    }
+
+
+@router.get("/", response_class=HTMLResponse)
+async def dashboard_page(request: Request) -> HTMLResponse:
+    """Render the main dashboard with worker controls, counts, and live feed."""
+    settings = request.app.state.settings_loader()
+    app_ctx = AppContext(settings)
+    worker: MonitorWorker = request.app.state.worker
+
+    ctx: dict[str, Any] = {
+        "request": request,
+        "csrf_token": request.app.state.csrf_token,
+        "active_nav": "dashboard",
+        "counts": _dashboard_counts(app_ctx),
+        "worker": worker.status_snapshot(),
+        "events": list(reversed(worker.recent_events()))[:30],
+        "dry_run": settings.sending.dry_run,
+        "daily_cap": settings.sending.daily_cap,
+    }
+    return render_template(request, "dashboard.html", ctx)
+
+
+@router.post("/worker/start", response_class=HTMLResponse)
+async def worker_start(request: Request) -> HTMLResponse:
+    """Start the background monitoring worker and return the updated worker panel."""
+    worker: MonitorWorker = request.app.state.worker
+    worker.start()
+    return render_template(
+        request,
+        "partials/worker_panel.html",
+        {"request": request, "worker": worker.status_snapshot()},
+    )
+
+
+@router.post("/worker/stop", response_class=HTMLResponse)
+async def worker_stop(request: Request) -> HTMLResponse:
+    """Stop the background monitoring worker and return the updated worker panel."""
+    worker: MonitorWorker = request.app.state.worker
+    worker.stop()
+    return render_template(
+        request,
+        "partials/worker_panel.html",
+        {"request": request, "worker": worker.status_snapshot()},
+    )
+
+
+@router.get("/worker/status", response_class=HTMLResponse)
+async def worker_status(request: Request) -> HTMLResponse:
+    """Return the current worker status panel fragment."""
+    worker: MonitorWorker = request.app.state.worker
+    return render_template(
+        request,
+        "partials/worker_panel.html",
+        {"request": request, "worker": worker.status_snapshot()},
+    )
+
+
+@router.get("/events")
+async def event_stream(request: Request, once: bool = False) -> StreamingResponse:
+    """Stream live worker events as Server-Sent Events (SSE)."""
+    worker: MonitorWorker = request.app.state.worker
+
+    async def _generate() -> AsyncIterator[str]:
+        last_seq = 0
+        # Send any buffered events immediately so the feed is populated on load.
+        initial = worker.recent_events(after_seq=last_seq)
+        for ev in initial:
+            last_seq = ev.seq
+            payload = json.dumps(
+                {
+                    "seq": ev.seq,
+                    "time": ev.timestamp,
+                    "kind": ev.kind,
+                    "message": ev.message,
+                    "detail": ev.detail,
+                }
+            )
+            yield f"data: {payload}\n\n"
+
+        if not initial:
+            yield ": connected\n\n"
+
+        if once:
+            return
+
+        while True:
+            if await request.is_disconnected():
+                break
+            events = await asyncio.to_thread(worker.wait_for_events, last_seq, 2.0)
+            if events:
+                for ev in events:
+                    last_seq = ev.seq
+                    payload = json.dumps(
+                        {
+                            "seq": ev.seq,
+                            "time": ev.timestamp,
+                            "kind": ev.kind,
+                            "message": ev.message,
+                            "detail": ev.detail,
+                        }
+                    )
+                    yield f"data: {payload}\n\n"
+            else:
+                yield ": keepalive\n\n"
+
+    return StreamingResponse(
+        _generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

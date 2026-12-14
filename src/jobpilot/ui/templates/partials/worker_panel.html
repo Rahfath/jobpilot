@@ -1,0 +1,39 @@
+<div id="worker-panel" class="card">
+  <div class="worker-row">
+    <div>
+      <h2 style="margin: 0 0 0.25rem 0;">Job Monitoring</h2>
+      <p class="muted" style="margin: 0;">
+        Status:
+        {% if worker.running %}
+          <span class="badge badge-ok">Running</span>
+          &mdash; {{ worker.stage }}
+        {% else %}
+          <span class="badge">Stopped</span>
+        {% endif %}
+        {% if worker.cycles_completed %}
+          &middot; Cycles finished: {{ worker.cycles_completed }}
+        {% endif %}
+      </p>
+      {% if worker.last_error %}
+        <p class="notice notice-err" style="margin-top: 0.5rem; margin-bottom: 0;">{{ worker.last_error }}</p>
+      {% endif %}
+    </div>
+    <div>
+      {% if worker.running %}
+        <button class="btn btn-danger btn-lg"
+                hx-post="/worker/stop"
+                hx-target="#worker-panel"
+                hx-swap="outerHTML">
+          Stop monitoring
+        </button>
+      {% else %}
+        <button class="btn btn-primary btn-lg"
+                hx-post="/worker/start"
+                hx-target="#worker-panel"
+                hx-swap="outerHTML">
+          Start monitoring
+        </button>
+      {% endif %}
+    </div>
+  </div>
+</div>
