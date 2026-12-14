@@ -71,3 +71,66 @@ def test_jobspy_source_maps_rows_and_isolates_errors(monkeypatch: pytest.MonkeyP
     assert second.url == "https://company.example/jobs/2"
     assert second.emails == []
     assert second.date_posted is None
+
+
+def _capture_scrape(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    """Replace scrape_jobs with a fake that records its arguments and returns one job."""
+    calls: list[dict[str, object]] = []
+
+    def fake_scrape_jobs(**kwargs: object) -> pd.DataFrame:
+        calls.append(kwargs)
+        return pd.DataFrame(
+            [{"site": "linkedin", "title": "Dev", "company": "Acme", "job_url": "https://x/1"}]
+        )
+
+    monkeypatch.setattr("jobpilot.sources.jobspy_source.scrape_jobs", fake_scrape_jobs)
+    return calls
+
+
+def test_unsupported_country_with_linkedin_only_passes_no_country_indeed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _capture_scrape(monkeypatch)
+
+    criteria = SearchCriteria(keywords=["developer"], country="sri lanka")
+    postings = list(JobSpySource(["linkedin"]).fetch(criteria))
+
+    assert len(postings) == 1
+    assert calls[0]["site_name"] == ["linkedin"]
+    assert calls[0]["location"] == "sri lanka"
+    assert calls[0]["country_indeed"] is None  # JobSpy ignores None, so it cannot reject the call
+
+
+def test_unsupported_country_drops_indeed_and_glassdoor(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls = _capture_scrape(monkeypatch)
+
+    criteria = SearchCriteria(keywords=["developer", "designer"])  # worldwide
+    postings = list(JobSpySource(["indeed", "glassdoor", "linkedin"]).fetch(criteria))
+
+    assert len(postings) == 2
+    assert [call["site_name"] for call in calls] == [["linkedin"], ["linkedin"]]
+    warnings = [r for r in caplog.records if "skipping indeed, glassdoor" in r.getMessage()]
+    assert len(warnings) == 1  # one warning per search, not one per keyword
+
+
+def test_unsupported_country_with_only_indeed_makes_no_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _capture_scrape(monkeypatch)
+
+    criteria = SearchCriteria(keywords=["developer"], country="sri lanka")
+
+    assert list(JobSpySource(["indeed"]).fetch(criteria)) == []
+    assert calls == []
+
+
+def test_supported_country_is_passed_to_jobspy(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _capture_scrape(monkeypatch)
+
+    criteria = SearchCriteria(keywords=["developer"], country="Qatar")
+    list(JobSpySource(["indeed", "linkedin"]).fetch(criteria))
+
+    assert calls[0]["site_name"] == ["indeed", "linkedin"]
+    assert calls[0]["country_indeed"] == "qatar"

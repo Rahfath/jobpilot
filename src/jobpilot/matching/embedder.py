@@ -39,7 +39,8 @@ class Embedder:
             dtype=np.float32,
         )
         # Scale every vector to length 1, so a dot product becomes a cosine similarity.
-        norms = np.linalg.norm(vectors, axis=1, keepdims=True).clip(min=1e-12)  # avoid dividing by 0
+        # The clip avoids dividing by zero.
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True).clip(min=1e-12)
         return np.asarray(vectors / norms, dtype=np.float32)
 
 

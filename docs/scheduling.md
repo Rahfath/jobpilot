@@ -42,3 +42,22 @@ To reuse the filters from your last interactive `jobpilot run` instead of `confi
 ## Using another profile
 
 Put `--profile NAME` before the subcommand: `uv run jobpilot --profile alice run --yes --live`.
+
+## Continuous mode (`watch`)
+
+`jobpilot watch` runs one full cycle, waits, and repeats until you press **Ctrl+C**:
+
+```bash
+uv run jobpilot watch --interval 30
+```
+
+- `--interval` is minutes between cycles (minimum 5). Each source also has its own wait, set with
+  `min_interval_minutes` in `config.yaml`, so LinkedIn is not fetched every cycle.
+- Dry-run is the default. `--live` sends for real, and with `sending.auto_approve_min_score` set the
+  command asks you to type `yes` first, because those emails go out without review.
+- A cycle is skipped while another `jobpilot` command holds `data/jobpilot.lock`. A failing cycle is
+  logged and the loop continues, backing off after repeated failures.
+- Settings are read at start-up, so restart `watch` after editing `config.yaml`.
+- `--cycles N` stops after N cycles, which is handy for testing.
+
+For a long-running machine, keep the window open or start `watch` from Task Scheduler at logon.

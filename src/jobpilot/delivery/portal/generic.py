@@ -13,7 +13,8 @@ from jobpilot.infra.llm import LLMClient
 
 log = logging.getLogger(__name__)
 
-# Runs in the browser. Lists visible, editable fields with a selector that is unique enough to fill them.
+# Runs in the browser. Lists visible, editable fields, each with a selector unique enough to
+# fill it.
 _COLLECT_FIELDS_JS = """
 () => {
   const out = [];

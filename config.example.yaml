@@ -7,7 +7,8 @@ search:                         # defaults for the questions; `run --last` reuse
 
 sources:
   jobspy:
-    sites: [indeed, google, bayt]   # linkedin left out on purpose (User Agreement)
+    sites: [indeed, google, bayt]   # linkedin works too but is off by default (its User Agreement forbids automated access)
+    min_interval_minutes: 180       # `watch` waits this long between JobSpy fetches
   html: []                          # extra boards, one entry each; example:
   # - name: myboard
   #   url: "https://jobs.example.com/search?q={keyword}"
@@ -19,6 +20,12 @@ sources:
   #   description: ".summary"
   #   fetch_details: false          # true = open each posting for its full text and emails
   #   delay_seconds: 2
+  wordpress: []                     # WordPress job sites via their public REST API; example:
+  # - name: jobseeker
+  #   url: https://jobseeker.lk
+  #   per_page: 100
+  #   max_pages: 3
+  #   min_interval_minutes: 30      # `watch` waits this long between fetches
 
 filters:
   allow_portal_jobs: false       # true keeps no-email jobs on Greenhouse/Lever for `jobpilot portal`

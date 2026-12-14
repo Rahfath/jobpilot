@@ -17,11 +17,11 @@ from selectolax.lexbor import LexborNode as Node
 
 from jobpilot.core.config import HtmlBoardSettings
 from jobpilot.core.models import JobPosting, SearchCriteria
+from jobpilot.sources.base import USER_AGENT
 
 log = logging.getLogger(__name__)
 
-# Identifies the tool politely to websites.
-_USER_AGENT = "Mozilla/5.0 (compatible; jobpilot/0.1; personal job search)"
+_USER_AGENT = USER_AGENT
 
 
 def _node_text(node: Node | None) -> str | None:
@@ -42,6 +42,7 @@ class HtmlSource:
         sleep: object = time.sleep,  # injected in tests so tests do not wait
     ) -> None:
         self.name = f"html:{board.name}"
+        self.min_interval_minutes = board.min_interval_minutes
         self._board = board
         self._client = client or httpx.Client(
             headers={"User-Agent": _USER_AGENT}, timeout=20.0, follow_redirects=True

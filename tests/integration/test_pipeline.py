@@ -81,11 +81,18 @@ def test_saved_postings_flow_to_applied(tmp_path: Path, monkeypatch: pytest.Monk
     screen = pipeline.screen(criteria)
     assert (screen.screened, screen.filtered_out) == (3, 2)  # intern + no-email rejected
 
-    match = pipeline.match()
+    live_matches: list[str] = []
+    match = pipeline.match(on_match=lambda job: live_matches.append(job.posting.company))
     assert len(match.matched) == 3
+    assert len(live_matches) == 3  # each match was announced as it was found
 
-    draft = pipeline.draft()
+    live_drafts: list[tuple[str, bool]] = []
+    draft = pipeline.draft(
+        on_draft=lambda job, email, approved: live_drafts.append((email.to, approved))
+    )
     assert (draft.auto_approved, draft.failed) == (2, 0)  # the portal-only job is not drafted
+    assert sorted(to for to, _ in live_drafts) == ["careers@acme.example", "hr@globex.example"]
+    assert all(approved for _, approved in live_drafts)  # auto-approve threshold was met
 
     report = pipeline.send(live=True)
     assert report.sent == 2

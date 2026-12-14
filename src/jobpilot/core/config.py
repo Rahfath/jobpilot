@@ -39,6 +39,17 @@ class JobSpySettings(BaseModel):
     """Which built-in job boards JobSpy searches."""
 
     sites: list[str] = Field(default_factory=lambda: ["indeed", "google", "bayt"])
+    min_interval_minutes: int = Field(default=180, ge=0)  # `watch` waits this long between fetches
+
+
+class WordPressBoardSettings(BaseModel):
+    """A WordPress job site read through its public REST API (`/wp-json/wp/v2/posts`)."""
+
+    name: str
+    url: str  # site root, e.g. https://jobseeker.lk
+    per_page: int = Field(default=100, ge=1, le=100)
+    max_pages: int = Field(default=3, ge=1)  # caps requests per fetch
+    min_interval_minutes: int = Field(default=30, ge=0)  # `watch` waits this long between fetches
 
 
 class HtmlBoardSettings(BaseModel):
@@ -55,6 +66,7 @@ class HtmlBoardSettings(BaseModel):
     base_url: str | None = None  # used to resolve relative links
     delay_seconds: float = Field(default=2.0, ge=0.0)
     fetch_details: bool = False  # open each posting page to read the full description
+    min_interval_minutes: int = Field(default=120, ge=0)  # `watch` waits this long between fetches
 
 
 class SourcesSettings(BaseModel):
@@ -62,6 +74,7 @@ class SourcesSettings(BaseModel):
 
     jobspy: JobSpySettings = Field(default_factory=JobSpySettings)
     html: list[HtmlBoardSettings] = Field(default_factory=list)
+    wordpress: list[WordPressBoardSettings] = Field(default_factory=list)
 
 
 class FilterSettings(BaseModel):
@@ -202,7 +215,8 @@ def load_profile(
     profiles_dir: Path = Path("profiles"),
 ) -> CandidateProfile:
     """Load a candidate profile from `profiles/<name>/profile.yaml`."""
-    profile_path = profiles_dir / profile_name / "profile.yaml"  # e.g. profiles/default/profile.yaml
+    # e.g. profiles/default/profile.yaml
+    profile_path = profiles_dir / profile_name / "profile.yaml"
     if not profile_path.is_file():
         raise ProfileError(f"Profile file not found: {profile_path}")
     try:

@@ -4,7 +4,7 @@ so any stage can run alone (`jobpilot match`) or resume after a crash."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 import numpy as np
@@ -12,7 +12,7 @@ import numpy as np
 from jobpilot.compose.writer import DraftWriter
 from jobpilot.context import AppContext
 from jobpilot.core.config import load_profile
-from jobpilot.core.models import JobPosting, JobRecord, JobStatus, SearchCriteria
+from jobpilot.core.models import EmailDraft, JobPosting, JobRecord, JobStatus, SearchCriteria
 from jobpilot.delivery.email_applier import SendReport
 from jobpilot.export.excel import ExportResult, export_applications
 from jobpilot.matching.embedder import best_resume
@@ -22,8 +22,17 @@ from jobpilot.processing.extract import enrich
 from jobpilot.processing.filters import build_rules, first_rejection
 from jobpilot.processing.normalize import build_dedupe_key, normalize_posting
 from jobpilot.sources import build_sources
+from jobpilot.sources.state import SourceState
 
 log = logging.getLogger(__name__)
+
+
+def _notify(callback: Callable[..., None], *args: object) -> None:
+    """Call a live-progress callback, but never let a display error stop the pipeline."""
+    try:
+        callback(*args)
+    except Exception:
+        log.exception("Live progress callback failed")
 
 
 # Result summaries returned by each stage, so the CLI can print them.
@@ -66,16 +75,25 @@ class Pipeline:
         self._ctx = ctx
         self._repo = ctx.repo
 
-    def discover(self, criteria: SearchCriteria) -> int:
+    def discover(self, criteria: SearchCriteria, *, respect_intervals: bool = False) -> int:
         """Fetch postings from all configured sources, enrich, and store unseen ones.
 
         Returns how many new jobs were saved. Jobs are streamed, so they are not all held in memory.
+        With respect_intervals=True (used by `watch`), a source that was fetched too recently is
+        skipped until its min_interval_minutes has passed.
         """
+        state = SourceState()
 
         def _stream() -> Iterator[JobPosting]:
             for source in build_sources(self._ctx.settings.sources):
+                if respect_intervals and not state.is_due(source.name, source.min_interval_minutes):
+                    wait = state.minutes_until_due(source.name, source.min_interval_minutes)
+                    log.info("%s: not due yet, next fetch in about %d min", source.name, wait)
+                    continue
                 for posting in source.fetch(criteria):
                     yield enrich(normalize_posting(posting))
+                # Recorded only after the fetch finishes, so a crash means it is retried next time.
+                state.mark_fetched(source.name)
 
         return self._repo.add_new(_stream(), key_fn=build_dedupe_key)
 
@@ -106,12 +124,16 @@ class Pipeline:
         profile_name: str = "default",
         *,
         min_llm_score: int | None = None,
+        on_match: Callable[[JobRecord], None] | None = None,
     ) -> MatchReport:
         """Pre-score SCREENED jobs with embeddings, then score the rest with the LLM.
 
         Step 1: embed each job and compare it with every CV. Jobs below
         embed_threshold are marked LOW_MATCH without an AI call.
         Step 2: the AI scores the remaining jobs, up to max_llm_calls_per_run.
+
+        on_match is called right after each job is saved as MATCHED, so a caller (such as
+        `watch`) can show it immediately instead of waiting for the whole stage to finish.
         """
         jobs = self._repo.list_by_status(JobStatus.SCREENED)
         if not jobs:
@@ -179,6 +201,19 @@ class Pipeline:
             )
             if is_match:
                 matched_ids.append(job.id)
+                if on_match is not None:
+                    matched_now = job.model_copy(
+                        update={
+                            "status": JobStatus.MATCHED,
+                            "cv_variant": variant.name,
+                            "embed_score": sim,
+                            "match_score": verdict.score,
+                            "matched_skills": verdict.matched_skills,
+                            "missing_skills": verdict.missing_skills,
+                            "match_reason": verdict.reason,
+                        }
+                    )
+                    _notify(on_match, matched_now)
 
         matched_records = [
             r for r in self._repo.list_by_status(JobStatus.MATCHED) if r.id in set(matched_ids)
@@ -190,8 +225,17 @@ class Pipeline:
             matched=matched_records,
         )
 
-    def draft(self, profile_name: str = "default") -> DraftReport:
-        """Generate email drafts for MATCHED jobs; auto-approve if score meets threshold."""
+    def draft(
+        self,
+        profile_name: str = "default",
+        *,
+        on_draft: Callable[[JobRecord, EmailDraft, bool], None] | None = None,
+    ) -> DraftReport:
+        """Generate email drafts for MATCHED jobs; auto-approve if score meets threshold.
+
+        on_draft(job, draft, approved) is called right after each draft is saved, so a caller
+        can show it live. `approved` is True when the score met the auto-approve threshold.
+        """
         # Postings without an email stay MATCHED; they are handled by the portal flow instead.
         jobs = [j for j in self._repo.list_by_status(JobStatus.MATCHED) if j.posting.emails]
         if not jobs:
@@ -230,6 +274,8 @@ class Pipeline:
                 auto_approved += 1
             else:
                 drafted += 1
+            if on_draft is not None:
+                _notify(on_draft, job, email_draft, approve)
 
         return DraftReport(drafted=drafted, auto_approved=auto_approved, failed=failed)
 

@@ -163,7 +163,7 @@ class JobRepository:
         batch: list[JobRow] = []
 
         def flush(rows: list[JobRow]) -> int:
-            """Write one batch. Each row gets its own savepoint, so one bad row does not undo the rest."""
+            """Write one batch. Each row has a savepoint, so a bad row cannot undo the rest."""
             if not rows:
                 return 0
             inserted = 0

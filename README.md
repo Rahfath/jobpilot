@@ -9,12 +9,14 @@ so any stage can run alone or resume after a crash.
 
 ```text
 discover -> filter -> match -> draft -> review -> send -> export
- JobSpy +   hard      embeddings  LLM     you      SMTP    applications.xlsx
- HTML       rules     + LLM score email   approve  (capped)
+ JobSpy,    hard      embeddings  LLM     you      SMTP    applications.xlsx
+ HTML and   rules     + LLM score email   approve  (capped)
+ WordPress
 ```
 
 Hard rules and embeddings remove most jobs before any paid AI call. Jobs with no email can go through
-`jobpilot portal` instead of `send`.
+`jobpilot portal` instead of `send`. `jobpilot watch` repeats the whole pipeline on a timer until you
+press Ctrl+C.
 
 ## Design principles
 
@@ -75,6 +77,30 @@ uv run jobpilot send --live --max 5
 uv run jobpilot status
 ```
 
+### Continuous mode (`watch`)
+
+`watch` runs the full pipeline, waits, and repeats until you press **Ctrl+C**:
+
+```bash
+# Dry-run every 30 minutes (the default); nothing is sent
+uv run jobpilot watch
+
+# Every 15 minutes, reusing your last answers, stop after 4 cycles (good for a first test)
+uv run jobpilot watch --last --interval 15 --cycles 4
+
+# Real sending (asks you to type "yes" first if auto-approve is set)
+uv run jobpilot watch --live --interval 30 --max 5
+```
+
+- Matches are listed **live**, the moment each one is found, with its score, company, CV variant,
+  apply email and link. The draft line under it says whether it is waiting for your review (run
+  `jobpilot review` in a second terminal) or was auto-approved. A one-line summary follows each cycle.
+- `--interval` is minutes between cycles (minimum 5). Each source also keeps its own wait, set with
+  `min_interval_minutes` in `config.yaml`, so LinkedIn is not hit every cycle.
+- Settings are read at start-up. Restart `watch` after editing `config.yaml`.
+- A cycle is skipped while another `jobpilot` command holds the lock, and a failing cycle is logged
+  while the loop carries on.
+
 ## Commands
 
 | Command | Description |
@@ -84,6 +110,7 @@ uv run jobpilot status
 | `jobpilot run` | Asks the questions, then runs every stage: discover, filter, match, draft, review, send, export |
 | `jobpilot run --last` | Reuses your last answers |
 | `jobpilot run --yes --live` | No questions, sends auto-approved jobs; for scheduled runs (see [docs/scheduling.md](docs/scheduling.md)) |
+| `jobpilot watch` | Repeats the full pipeline every `--interval` minutes (default 30) until Ctrl+C. Options: `--last`, `--live`, `--max N`, `--cycles N` (0 = forever) |
 | `jobpilot discover` | Fetches and stores unseen postings (`-k/--keyword`, `--country`, `--work-type`, `--days`, `--results`) |
 | `jobpilot match` | Runs hard filters, CPU embeddings, and LLM scoring against your CVs |
 | `jobpilot review` | Drafts emails for matched jobs; approve, edit, skip, or quit |
@@ -96,10 +123,38 @@ Add `--profile NAME` before any subcommand to work for another candidate.
 
 ## Scheduling
 
-`jobpilot run --yes --live` runs unattended. Step-by-step setup for Windows Task Scheduler and cron is in
-[docs/scheduling.md](docs/scheduling.md). A file lock prevents overlapping runs.
+Two ways to run unattended:
 
-## Extra job boards
+- **`jobpilot watch`**: keeps running on its own, every `--interval` minutes, until stopped.
+- **`jobpilot run --yes --live`**: one run per scheduled task (Windows Task Scheduler or cron).
+
+Step-by-step setup for both is in [docs/scheduling.md](docs/scheduling.md). A file lock prevents
+overlapping runs.
+
+## Job sources
+
+| Source | Configured in | Notes |
+| --- | --- | --- |
+| **JobSpy** (Indeed, Google Jobs, Bayt, LinkedIn) | `sources.jobspy.sites` | Only some countries. Sri Lanka and "worldwide" skip Indeed/Glassdoor automatically. LinkedIn may block you (HTTP 429) if you search too often. |
+| **WordPress job sites** (e.g. jobseeker.lk) | `sources.wordpress` | Reads the site's public REST API. Gets every new post in the window; the matcher decides relevance. |
+| **Custom HTML boards** (e.g. itpro.lk) | `sources.html` | CSS selectors, no code needed. Check the site's `robots.txt` first. |
+
+Every source has `min_interval_minutes`, the minimum wait between fetches when running `watch`.
+
+### Adding a WordPress job site
+
+```yaml
+# config.yaml
+sources:
+  wordpress:
+    - name: jobseeker
+      url: https://jobseeker.lk
+      per_page: 100
+      max_pages: 3
+      min_interval_minutes: 30
+```
+
+### Adding an HTML job board
 
 Boards JobSpy does not cover can be added in `config.yaml` with CSS selectors, no code needed. See the
 commented `sources.html` example in [config.example.yaml](config.example.yaml).
@@ -128,7 +183,8 @@ in `data/browser/`, so you log in once per site.
 - A job is marked `sending` before the SMTP call, so a crash can never cause a second email.
 - Nothing is sent without your approval unless `sending.auto_approve_min_score` is set.
 - Drafts never state a salary figure, and the writer is told not to invent experience.
-- LinkedIn is left out of the default sites because its User Agreement forbids automated access.
+- LinkedIn is off in the example config because its User Agreement forbids automated access. Use it sparingly, and check its terms before relying on it.
+- Check each site's `robots.txt` and terms before adding it as a source.
 - Secrets live only in `.env`; `.env`, `profiles/` and `data/` are git-ignored.
 
 ## Project layout
@@ -137,7 +193,7 @@ in `data/browser/`, so you log in once per site.
 src/jobpilot/
   cli/         Typer commands, wizard prompts
   pipeline/    stage orchestration
-  sources/     JobSpy and config-driven HTML boards
+  sources/     JobSpy, WordPress REST and config-driven HTML boards, plus the per-source wait timer
   processing/  email/work-type extraction, hard filters
   matching/    CV loading, embeddings, LLM scorer
   compose/     email writer and Jinja2 template
@@ -166,6 +222,9 @@ docs/          scheduling guide
 | `LLM API` fails in `doctor` | Check `JOBPILOT_LLM__API_KEY`, `llm.base_url` and `llm.model` in `config.yaml`. For Ollama use `http://localhost:11434/v1`. |
 | Excel file is open and export warns | The tool wrote `applications_<timestamp>.xlsx` instead. Close Excel and export again. |
 | `Another jobpilot run is already in progress` | A run holds `data/jobpilot.lock`. Wait for it, or delete the file if no run is active. |
+| `watch` says "No job sources are configured" | Add a source under `sources:` in `config.yaml`, for example `jobspy.sites` or a `wordpress` entry. |
+| `watch` says "not due yet" for every source | That source was fetched recently. Wait for its `min_interval_minutes`, or lower it in `config.yaml`. |
+| `Invalid country_indeed` in the log | Your country is not in Indeed's list. The tool now skips Indeed and Glassdoor for that search, so this should only appear in old log lines. |
 | `uv` not found on Windows | Use `python -m uv ...` or add uv to `PATH`. |
 | `Playwright is not installed` | `uv sync --extra portal && uv run playwright install chromium`. |
 

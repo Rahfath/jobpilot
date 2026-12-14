@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
+import random
 import shutil
 import smtplib
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +17,7 @@ import typer
 from filelock import FileLock, Timeout
 from openai import OpenAI
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
@@ -28,8 +32,12 @@ from jobpilot.context import AppContext
 from jobpilot.core.config import Settings, load_profile, load_settings
 from jobpilot.core.errors import ConfigError, ProfileError
 from jobpilot.core.logging import setup_logging
-from jobpilot.core.models import JobRecord, JobStatus, SearchCriteria, WorkType
-from jobpilot.pipeline.runner import Pipeline
+from jobpilot.core.models import EmailDraft, JobRecord, JobStatus, SearchCriteria, WorkType
+from jobpilot.pipeline.runner import DraftReport, MatchReport, Pipeline, ScreenReport
+from jobpilot.sources import build_sources
+
+# Looked up through the module so tests can replace it and skip real waiting.
+_sleep = time.sleep
 
 app = typer.Typer(
     name="jobpilot",
@@ -718,19 +726,17 @@ def run(
                 console=console,
             ) as progress:
                 task = progress.add_task("Discovering jobs...", total=None)
-                added = pipeline.discover(criteria)
-
-                progress.update(task, description="Filtering postings...")
-                screen_report = pipeline.screen(criteria)
-
-                progress.update(task, description="Matching against CVs...")
-                match_report = pipeline.match(
-                    profile_name=profile_name,
-                    min_llm_score=answers.min_llm_score,
+                cycle = _run_stages(
+                    pipeline,
+                    criteria,
+                    profile_name,
+                    answers.min_llm_score,
+                    on_stage=lambda text: progress.update(task, description=text),
                 )
-
-                progress.update(task, description="Drafting application emails...")
-                draft_report = pipeline.draft(profile_name=profile_name)
+            added = cycle.added
+            screen_report = cycle.screen
+            match_report = cycle.match
+            draft_report = cycle.draft
 
             if not yes and settings.sending.require_review:
                 _interactive_review(app_ctx)
@@ -772,6 +778,204 @@ def run(
         raise typer.Exit(code=1) from exc
 
 
+def _show_match(job: JobRecord) -> None:
+    """Print one matched job as soon as it is found (used by `watch`)."""
+    contact = job.posting.emails[0] if job.posting.emails else "no apply email"
+    console.print(
+        f"[green]MATCH[/green] {job.match_score or '-':>3} | "
+        f"{escape(job.posting.title)} @ {escape(job.posting.company)} | "
+        f"CV: {job.cv_variant or '-'} | {escape(contact)}"
+    )
+    if job.posting.url:
+        console.print(f"      {escape(job.posting.url)}")
+
+
+def _show_draft(job: JobRecord, draft: EmailDraft, approved: bool) -> None:
+    """Print that a draft is ready, and whether it is waiting for you (used by `watch`)."""
+    if approved:
+        console.print(f"      [cyan]draft auto-approved[/cyan] for {escape(draft.to)}")
+    else:
+        console.print(
+            f"      [yellow]draft waiting for your review[/yellow] "
+            f"({escape(draft.to)}): run `jobpilot review`"
+        )
+
+
+@dataclass(frozen=True)
+class _CycleResult:
+    """Everything one pass through discover -> draft produced, for the summaries."""
+
+    added: int
+    screen: ScreenReport
+    match: MatchReport
+    draft: DraftReport
+
+
+def _run_stages(
+    pipeline: Pipeline,
+    criteria: SearchCriteria,
+    profile_name: str,
+    min_llm_score: int,
+    *,
+    respect_intervals: bool = False,
+    on_stage: Callable[[str], None] | None = None,
+    on_match: Callable[[JobRecord], None] | None = None,
+    on_draft: Callable[[JobRecord, EmailDraft, bool], None] | None = None,
+) -> _CycleResult:
+    """Run discover -> screen -> match -> draft once. Shared by `run` and `watch`.
+
+    on_stage is told the name of each stage before it starts, so `run` can update its progress bar.
+    on_match and on_draft are called the moment each job is matched or drafted (live display).
+    """
+    notify = on_stage or (lambda _text: None)
+    notify("Discovering jobs...")
+    added = pipeline.discover(criteria, respect_intervals=respect_intervals)
+    notify("Filtering postings...")
+    screen_report = pipeline.screen(criteria)
+    notify("Matching against CVs...")
+    match_report = pipeline.match(
+        profile_name=profile_name, min_llm_score=min_llm_score, on_match=on_match
+    )
+    notify("Drafting application emails...")
+    draft_report = pipeline.draft(profile_name=profile_name, on_draft=on_draft)
+    return _CycleResult(
+        added=added,
+        screen=screen_report,
+        match=match_report,
+        draft=draft_report,
+    )
+
+
+@app.command()
+def watch(
+    ctx: typer.Context,
+    interval: Annotated[
+        int,
+        typer.Option(
+            "--interval",
+            "-i",
+            min=5,
+            help="Minutes between cycles (minimum 5). Sources also keep their own wait.",
+        ),
+    ] = 30,
+    last: Annotated[
+        bool,
+        typer.Option("--last", help="Reuse answers from the previous run."),
+    ] = False,
+    live: Annotated[
+        bool,
+        typer.Option("--live", help="Actually send approved emails via SMTP."),
+    ] = False,
+    max_count: Annotated[
+        int | None,
+        typer.Option("--max", min=1, help="Maximum number of emails to send per cycle."),
+    ] = None,
+    cycles: Annotated[
+        int,
+        typer.Option("--cycles", min=0, help="Stop after N cycles (0 = until Ctrl+C)."),
+    ] = 0,
+) -> None:
+    """Keep finding, matching and applying to jobs until you press Ctrl+C.
+
+    Settings are read once at start-up; restart the command after changing config.yaml.
+    Each cycle is skipped if another jobpilot command holds the lock.
+    """
+    profile_name = _get_profile(ctx)
+    settings = load_settings()
+    setup_logging(settings.logs_dir)
+
+    answers = (load_last_run() or default_answers(settings)) if last else default_answers(settings)
+    criteria = answers.to_criteria(settings.search.results_per_keyword)
+    effective_live = live or (not settings.sending.dry_run)
+    auto = settings.sending.auto_approve_min_score
+
+    names = [source.name for source in build_sources(settings.sources)]
+    console.print(
+        Panel(
+            f"Mode: [bold]{'LIVE' if effective_live else 'DRY-RUN'}[/bold]\n"
+            f"Interval: {interval} min (plus each source's own wait)\n"
+            f"Sources: {', '.join(names) or 'none configured'}\n"
+            f"Daily cap: {settings.sending.daily_cap} emails in 24 h\n"
+            f"Auto-approve score: {auto if auto is not None else 'off (you review drafts)'}",
+            title="jobpilot watch",
+            border_style="cyan",
+        )
+    )
+    if not names:
+        console.print("[red]No job sources are configured in config.yaml.[/red]")
+        raise typer.Exit(code=1)
+    if effective_live and auto is not None:
+        console.print(f"[yellow]Emails scoring {auto}+ will be sent without your review.[/yellow]")
+        if typer.prompt("Type 'yes' to allow this") != "yes":
+            console.print("Not started.")
+            raise typer.Exit(code=1)
+
+    lock_path = Path("data/jobpilot.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = FileLock(str(lock_path), timeout=0)
+    app_ctx = AppContext(settings)  # built once, so the embedding model stays loaded
+    pipeline = Pipeline(app_ctx)
+
+    totals = {"cycles": 0, "added": 0, "matched": 0, "sent": 0}
+    failures = 0
+    try:
+        while cycles == 0 or totals["cycles"] < cycles:
+            totals["cycles"] += 1
+            try:
+                with lock:
+                    result = _run_stages(
+                        pipeline,
+                        criteria,
+                        profile_name,
+                        answers.min_llm_score,
+                        respect_intervals=True,
+                        on_match=_show_match,
+                        on_draft=_show_draft,
+                    )
+                    sent = pipeline.send(live=effective_live, max_count=max_count)
+                    pipeline.export()
+                totals["added"] += result.added
+                totals["matched"] += len(result.match.matched)
+                totals["sent"] += sent.sent
+                failures = 0
+                console.print(
+                    f"[bold]Cycle {totals['cycles']}[/bold]: {result.added} new, "
+                    f"{len(result.match.matched)} matched, {sent.sent} sent, "
+                    f"{sent.previewed} previewed, {sent.failed} failed"
+                )
+            except Timeout:
+                console.print(
+                    f"[yellow]Cycle {totals['cycles']} skipped: another run is active.[/yellow]"
+                )
+            except Exception:
+                failures += 1
+                console.print(
+                    f"[red]Cycle {totals['cycles']} failed; see data/logs/jobpilot.log. "
+                    "Continuing.[/red]"
+                )
+                logging.getLogger("jobpilot").exception("watch cycle failed")
+
+            if cycles and totals["cycles"] >= cycles:
+                break
+            # Back off after repeated failures (up to 4x), and add up to 10% jitter so
+            # runs do not land on exact minutes.
+            wait = interval * 60 * min(2**failures, 4) if failures else interval * 60
+            wait += random.uniform(0, 0.1 * wait)
+            console.print(f"Next cycle in about {int(wait // 60)} min. Press Ctrl+C to stop.")
+            _sleep(wait)
+    except KeyboardInterrupt:
+        console.print("\nStopping watch.")
+
+    console.print(
+        Panel(
+            f"Cycles: {totals['cycles']}\nNew jobs: {totals['added']}\n"
+            f"Matched: {totals['matched']}\nSent: {totals['sent']}",
+            title="jobpilot watch stopped",
+            border_style="green",
+        )
+    )
+
+
 def _check_llm(settings: Settings, record: Callable[[str, str, str], None]) -> None:
     """Doctor check: the AI key is set, and the provider accepts it (lists its models)."""
     api_key = settings.llm.api_key.get_secret_value().strip() if settings.llm.api_key else ""
@@ -794,7 +998,7 @@ def _check_llm(settings: Settings, record: Callable[[str, str, str], None]) -> N
 
 def _check_smtp(settings: Settings, record: Callable[[str, str, str], None]) -> None:
     """Doctor check: logs in to the email server once, without sending anything."""
-    user =settings.smtp.user.strip()
+    user = settings.smtp.user.strip()
     password = settings.smtp.app_password.get_secret_value().strip()
     if not user or not password:
         record(
