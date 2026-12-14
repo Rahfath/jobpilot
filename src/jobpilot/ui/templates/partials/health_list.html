@@ -1,0 +1,33 @@
+<div id="health-list">
+  <table>
+    <thead>
+      <tr>
+        <th>Check</th>
+        <th>Status</th>
+        <th>Details &amp; what to do</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for check in checks %}
+        <tr>
+          <td><strong>{{ check.name }}</strong></td>
+          <td>
+            {% if check.status == "PASS" %}
+              <span class="badge badge-ok">OK</span>
+            {% elif check.status == "WARN" %}
+              <span class="badge badge-warn">Warning</span>
+            {% else %}
+              <span class="badge badge-err">Needs attention</span>
+            {% endif %}
+          </td>
+          <td>
+            <div>{{ check.detail }}</div>
+            {% if check.fix %}
+              <div class="muted" style="margin-top: 0.2rem;">Fix: {{ check.fix }}</div>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

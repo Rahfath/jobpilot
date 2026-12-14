@@ -1,0 +1,153 @@
+{% extends "base.html" %}
+{% block title %}Setup Wizard - jobpilot{% endblock %}
+
+{% block content %}
+  <div class="card">
+    <h2 style="margin-top: 0;">Welcome to jobpilot</h2>
+    <p class="muted" style="margin-bottom: 0;">
+      Fill in your details below to get started. Your CV, passwords, and job data stay on your own computer.
+    </p>
+  </div>
+
+  {% if error_message %}
+    <div class="notice notice-err">{{ error_message }}</div>
+  {% endif %}
+
+  <div class="card">
+    <h3 style="margin-top: 0;">Upload your CV (PDF only)</h3>
+    {% set cv_error = "" %}
+    {% set cv_message = "" %}
+    {% include "partials/cv_list.html" %}
+    <form style="margin-top: 0.85rem;"
+          hx-post="/settings/cv"
+          hx-target="#cv-list"
+          hx-swap="outerHTML"
+          hx-encoding="multipart/form-data">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid">
+        <div>
+          <label for="wiz-cv-variant">CV label (e.g. it, marketing, general)</label>
+          <input id="wiz-cv-variant" type="text" name="variant" value="default" required>
+        </div>
+        <div>
+          <label for="wiz-cv-file">PDF file</label>
+          <input id="wiz-cv-file" type="file" name="file" accept=".pdf,application/pdf" required>
+        </div>
+      </div>
+      <button class="btn" type="submit">Upload CV PDF</button>
+    </form>
+  </div>
+
+  <form method="post" action="/setup" enctype="multipart/form-data">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+
+    <div class="card">
+      <h3 style="margin-top: 0;">1. Your name &amp; email signature</h3>
+      <label for="wiz-name">Full name</label>
+      <input id="wiz-name" type="text" name="name" value="{{ profile.name }}" placeholder="e.g. Alex Smith" required>
+      <label for="wiz-sig">Email signature</label>
+      <textarea id="wiz-sig" name="signature" rows="3" placeholder="Best regards,&#10;Alex Smith">{{ profile.signature }}</textarea>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top: 0;">2. Gmail login (for sending applications)</h3>
+      <div class="help-box">
+        <strong>How to get a Gmail App Password:</strong> Turn on 2-Step Verification in your Google Account,
+        then open Security &rarr; App passwords, create a password for "Mail", and paste the 16 characters below.
+      </div>
+      <div class="form-grid">
+        <div>
+          <label for="wiz-smtp-user">Gmail address</label>
+          <input id="wiz-smtp-user" type="email" name="smtp_user" value="{{ settings.smtp.user }}" placeholder="you@gmail.com">
+        </div>
+        <div>
+          <label for="wiz-smtp-pass">Gmail App Password</label>
+          <input id="wiz-smtp-pass" type="password" name="smtp_app_password"
+                 placeholder="{% if secrets_status.has_smtp_password %}Saved in .env (leave blank to keep){% else %}16-character app password{% endif %}">
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn"
+                type="button"
+                hx-post="/settings/test-smtp"
+                hx-include="#wiz-smtp-user, #wiz-smtp-pass"
+                hx-target="#wiz-smtp-result"
+                hx-swap="innerHTML">
+          Test login
+        </button>
+      </div>
+      <div id="wiz-smtp-result" style="margin-top: 0.65rem;"></div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top: 0;">3. AI key (for matching &amp; drafting emails)</h3>
+      <div class="form-grid">
+        <div>
+          <label for="wiz-llm-url">AI provider URL</label>
+          <input id="wiz-llm-url" type="text" name="llm_base_url" value="{{ settings.llm.base_url }}">
+        </div>
+        <div>
+          <label for="wiz-llm-model">Model name</label>
+          <input id="wiz-llm-model" type="text" name="llm_model" value="{{ settings.llm.model }}">
+        </div>
+      </div>
+      <label for="wiz-llm-key">AI API key</label>
+      <input id="wiz-llm-key" type="password" name="llm_api_key"
+             placeholder="{% if secrets_status.has_llm_key %}Saved in .env (leave blank to keep){% else %}Paste your API key{% endif %}">
+      <div class="actions">
+        <button class="btn"
+                type="button"
+                hx-post="/settings/test-llm"
+                hx-include="#wiz-llm-url, #wiz-llm-key"
+                hx-target="#wiz-llm-result"
+                hx-swap="innerHTML">
+          Test AI key
+        </button>
+      </div>
+      <div id="wiz-llm-result" style="margin-top: 0.65rem;"></div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top: 0;">4. Job preferences &amp; job sites</h3>
+      <div class="form-grid">
+        <div>
+          <label for="wiz-keywords">Job keywords (comma-separated)</label>
+          <input id="wiz-keywords" type="text" name="keywords" value="{{ settings.search.keywords | join(', ') }}" required>
+        </div>
+        <div>
+          <label for="wiz-country">Country (or "worldwide")</label>
+          <input id="wiz-country" type="text" name="country" value="{{ settings.search.country or 'worldwide' }}">
+        </div>
+        <div>
+          <label for="wiz-work-type">Work arrangement</label>
+          <select id="wiz-work-type" name="work_type">
+            {% for wt in work_types %}
+              <option value="{{ wt.value }}" {% if settings.search.work_type == wt %}selected{% endif %}>{{ wt.value | title }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div>
+          <label for="wiz-days">Posted within (days)</label>
+          <input id="wiz-days" type="number" name="posted_within_days" min="1" max="60" value="{{ settings.search.posted_within_days }}">
+        </div>
+        <div>
+          <label for="wiz-score">Minimum match score (0-100)</label>
+          <input id="wiz-score" type="number" name="min_llm_score" min="0" max="100" value="{{ settings.matching.min_llm_score }}">
+        </div>
+      </div>
+      <label>Job sites (via JobSpy)</label>
+      <div class="check-row">
+        {% for site in available_sites %}
+          <label class="check-label">
+            <input type="checkbox" name="sites" value="{{ site }}" {% if site in settings.sources.jobspy.sites %}checked{% endif %}>
+            {{ site }}
+          </label>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="actions">
+      <button class="btn btn-primary btn-lg" type="submit">Save &amp; open Dashboard</button>
+    </div>
+  </form>
+{% endblock %}

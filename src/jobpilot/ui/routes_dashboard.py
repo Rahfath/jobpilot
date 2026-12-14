@@ -5,13 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
 from jobpilot.context import AppContext
 from jobpilot.core.models import JobStatus
+from jobpilot.sources import build_sources
 from jobpilot.ui.templating import render_template
 from jobpilot.ui.worker import MonitorWorker
 
@@ -40,12 +42,20 @@ def _dashboard_counts(app_ctx: AppContext) -> dict[str, int]:
     }
 
 
-@router.get("/", response_class=HTMLResponse)
-async def dashboard_page(request: Request) -> HTMLResponse:
-    """Render the main dashboard with worker controls, counts, and live feed."""
+@router.get("/", response_model=None)
+async def dashboard_page(request: Request) -> HTMLResponse | RedirectResponse:
+    """Render the main dashboard, or redirect to the setup wizard on first run."""
     settings = request.app.state.settings_loader()
+    if request.app.state.redirect_first_run:
+        config_path = Path(request.app.state.config_path)
+        profile_path = settings.profiles_dir / request.app.state.profile_name / "profile.yaml"
+        if not config_path.is_file() or not profile_path.is_file():
+            return RedirectResponse(url="/setup", status_code=302)
+
     app_ctx = AppContext(settings)
     worker: MonitorWorker = request.app.state.worker
+
+    active_sources = [source.name for source in build_sources(settings.sources)]
 
     ctx: dict[str, Any] = {
         "request": request,
@@ -56,6 +66,7 @@ async def dashboard_page(request: Request) -> HTMLResponse:
         "events": list(reversed(worker.recent_events()))[:30],
         "dry_run": settings.sending.dry_run,
         "daily_cap": settings.sending.daily_cap,
+        "active_sources": active_sources,
     }
     return render_template(request, "dashboard.html", ctx)
 
@@ -77,6 +88,18 @@ async def worker_stop(request: Request) -> HTMLResponse:
     """Stop the background monitoring worker and return the updated worker panel."""
     worker: MonitorWorker = request.app.state.worker
     worker.stop()
+    return render_template(
+        request,
+        "partials/worker_panel.html",
+        {"request": request, "worker": worker.status_snapshot()},
+    )
+
+
+@router.post("/worker/check-now", response_class=HTMLResponse)
+async def worker_check_now(request: Request) -> HTMLResponse:
+    """Skip the wait between cycles and return the updated worker panel."""
+    worker: MonitorWorker = request.app.state.worker
+    worker.check_now()
     return render_template(
         request,
         "partials/worker_panel.html",

@@ -16,10 +16,18 @@ from fastapi.templating import Jinja2Templates
 
 from jobpilot.context import AppContext
 from jobpilot.core.config import Settings, load_settings
+from jobpilot.core.diagnostics import (
+    DiagnosticCheck,
+    check_llm,
+    check_smtp,
+    run_diagnostics,
+)
 from jobpilot.pipeline.runner import Pipeline
 from jobpilot.ui.routes_dashboard import router as dashboard_router
+from jobpilot.ui.routes_health import router as health_router
 from jobpilot.ui.routes_history import router as history_router
 from jobpilot.ui.routes_jobs import router as jobs_router
+from jobpilot.ui.routes_settings import router as settings_router
 from jobpilot.ui.security import generate_csrf_token, verify_request_security
 from jobpilot.ui.worker import MonitorWorker
 
@@ -56,6 +64,12 @@ def create_app(
     pipeline_factory: Callable[[AppContext], Any] = Pipeline,
     worker: MonitorWorker | None = None,
     profile_name: str = "default",
+    config_path: Path = Path("config.yaml"),
+    env_path: Path = Path(".env"),
+    redirect_first_run: bool = False,
+    llm_checker: Callable[[Settings], DiagnosticCheck] = check_llm,
+    smtp_checker: Callable[[Settings], DiagnosticCheck] = check_smtp,
+    diagnostics_runner: Callable[..., list[DiagnosticCheck]] = run_diagnostics,
 ) -> FastAPI:
     """Create the local FastAPI web app with CSRF/Origin protection and routes."""
     app = FastAPI(
@@ -68,6 +82,13 @@ def create_app(
     app.state.csrf_token = generate_csrf_token()
     app.state.settings_loader = settings_loader
     app.state.pipeline_factory = pipeline_factory
+    app.state.profile_name = profile_name
+    app.state.config_path = config_path
+    app.state.env_path = env_path
+    app.state.redirect_first_run = redirect_first_run
+    app.state.llm_checker = llm_checker
+    app.state.smtp_checker = smtp_checker
+    app.state.diagnostics_runner = diagnostics_runner
     app.state.templates = Jinja2Templates(directory=str(_UI_DIR / "templates"))
     app.state.worker = worker or MonitorWorker(
         settings_loader=settings_loader,
@@ -79,6 +100,8 @@ def create_app(
     app.include_router(dashboard_router)
     app.include_router(jobs_router)
     app.include_router(history_router)
+    app.include_router(settings_router)
+    app.include_router(health_router)
     return app
 
 
@@ -101,7 +124,7 @@ def run_ui_server(
 
     chosen_port = port or find_free_port()
     url = f"http://127.0.0.1:{chosen_port}"
-    app = create_app(profile_name=profile_name)
+    app = create_app(profile_name=profile_name, redirect_first_run=True)
 
     if open_browser:
         timer = threading.Timer(0.8, webbrowser.open, args=[url])

@@ -1,4 +1,4 @@
-<div id="worker-panel" class="card">
+<div id="worker-panel" class="card" hx-get="/worker/status" hx-trigger="every 3s" hx-swap="outerHTML">
   <div class="worker-row">
     <div>
       <h2 style="margin: 0 0 0.25rem 0;">Job Monitoring</h2>
@@ -20,6 +20,15 @@
     </div>
     <div>
       {% if worker.running %}
+        {% if worker.stage.startswith('Waiting') %}
+        <button class="btn btn-lg"
+                title="Skips the wait. Don't press repeatedly: job sites may block frequent requests."
+                hx-post="/worker/check-now"
+                hx-target="#worker-panel"
+                hx-swap="outerHTML">
+          Check now
+        </button>
+        {% endif %}
         <button class="btn btn-danger btn-lg"
                 hx-post="/worker/stop"
                 hx-target="#worker-panel"

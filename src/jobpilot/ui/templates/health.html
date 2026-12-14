@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Health check - jobpilot{% endblock %}
+
+{% block content %}
+  <div class="card">
+    <div class="worker-row">
+      <div>
+        <h2 style="margin: 0 0 0.25rem 0;">Health check</h2>
+        <p class="muted" style="margin: 0;">Checks your settings, database, CV PDFs, AI key, and email login.</p>
+      </div>
+      <div>
+        <button class="btn btn-primary"
+                hx-post="/health/run"
+                hx-target="#health-list"
+                hx-swap="outerHTML">
+          Run checks again
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    {% include "partials/health_list.html" %}
+  </div>
+{% endblock %}

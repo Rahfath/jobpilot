@@ -11,7 +11,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from jobpilot.context import AppContext
-from jobpilot.core.config import JobSpySettings, SendingSettings, Settings, SourcesSettings
+from jobpilot.core.config import (
+    JobSpySettings,
+    SendingSettings,
+    Settings,
+    SourcesSettings,
+    load_settings,
+)
+from jobpilot.core.diagnostics import DiagnosticCheck
 from jobpilot.core.models import EmailDraft, JobPosting, JobRecord, JobStatus
 from jobpilot.delivery.email_applier import SendReport
 from jobpilot.pipeline.runner import DraftReport, MatchReport, Pipeline, ScreenReport
@@ -250,3 +257,255 @@ def test_worker_start_stop_and_sse_events(tmp_path: Path) -> None:
     sse_resp = client.get("/events?once=true")
     assert sse_resp.status_code == 200
     assert "Cloud Engineer" in sse_resp.text
+
+
+def test_check_now_skips_the_wait_and_ignores_site_intervals(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    calls: list[bool] = []
+
+    class _FakePipeline:
+        def __init__(self, _ctx: AppContext) -> None:
+            pass
+
+        def discover(self, _criteria: object, *, respect_intervals: bool = False) -> int:
+            calls.append(respect_intervals)
+            return 0
+
+        def screen(self, _criteria: object) -> ScreenReport:
+            return ScreenReport(screened=0, filtered_out=0)
+
+        def match(self, profile_name: str = "default", **_kw: object) -> MatchReport:
+            return MatchReport(pre_filtered=0, llm_scored=0, matched=[])
+
+        def draft(self, profile_name: str = "default", **_kw: object) -> DraftReport:
+            return DraftReport(drafted=0, auto_approved=0, failed=0)
+
+        def send(self, *, live: bool, max_count: int | None = None) -> SendReport:
+            return SendReport(sent=0, failed=0, previewed=0)
+
+        def export(self) -> None:
+            return None
+
+    worker = MonitorWorker(
+        settings_loader=lambda: settings,
+        pipeline_factory=_FakePipeline,
+        lock_path=tmp_path / "data" / "jobpilot.lock",
+        interval_seconds=3600,  # would wait an hour without "Check now"
+    )
+    app = create_app(settings_loader=lambda: settings, worker=worker)
+    client = TestClient(app)
+    headers = {"X-CSRF-Token": app.state.csrf_token}
+
+    assert worker.check_now() is False  # not running yet
+    assert client.post("/worker/check-now").status_code == 403  # token required
+
+    client.post("/worker/start", headers=headers)
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and not worker.status_snapshot()["stage"].startswith(
+        "Waiting"
+    ):
+        time.sleep(0.05)
+    assert "Check now" in client.get("/worker/status").text
+
+    resp = client.post("/worker/check-now", headers=headers)
+    assert resp.status_code == 200
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and len(calls) < 2:
+        time.sleep(0.05)
+    assert calls[0] is True  # normal cycle respects each site's own wait
+    assert calls[1] is False  # forced cycle skips it
+
+    worker.stop()
+    assert worker.check_now() is False  # stopped again
+
+
+def test_first_run_redirects_to_setup_and_wizard_saves(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "config.yaml"
+    env_path = tmp_path / ".env"
+    (tmp_path / "data" / "logs").mkdir(parents=True, exist_ok=True)
+    db_url = f"sqlite:///{(tmp_path / 'data' / 'jobpilot.db').as_posix()}"
+
+    def _loader() -> Settings:
+        s = load_settings(config_path=cfg_path, env_file=env_path)
+        s.database_url = db_url
+        s.logs_dir = tmp_path / "data" / "logs"
+        s.profiles_dir = tmp_path / "profiles"
+        return s
+
+    app = create_app(
+        settings_loader=_loader,
+        config_path=cfg_path,
+        env_path=env_path,
+        redirect_first_run=True,
+    )
+    client = TestClient(app)
+
+    # First run redirects / -> /setup
+    root_resp = client.get("/", follow_redirects=False)
+    assert root_resp.status_code == 302
+    assert root_resp.headers["location"] == "/setup"
+
+    setup_get = client.get("/setup")
+    assert setup_get.status_code == 200
+    assert "Welcome to jobpilot" in setup_get.text
+
+    headers = {"X-CSRF-Token": app.state.csrf_token}
+    setup_post = client.post(
+        "/setup",
+        headers=headers,
+        data={
+            "name": "Jane Doe",
+            "signature": "Best,\nJane",
+            "smtp_user": "jane@gmail.com",
+            "smtp_app_password": "secret-app-password",
+            "llm_api_key": "secret-llm-key",
+            "country": "qatar",
+            "keywords": "python, backend",
+            "work_type": "remote",
+            "posted_within_days": "7",
+            "min_llm_score": "75",
+            "sites": ["indeed", "google"],
+        },
+        follow_redirects=False,
+    )
+    assert setup_post.status_code == 303
+    assert cfg_path.is_file()
+    assert env_path.is_file()
+    assert (tmp_path / "profiles" / "default" / "profile.yaml").is_file()
+
+    # Now / loads dashboard directly
+    assert client.get("/", follow_redirects=False).status_code == 200
+
+
+def test_settings_save_masks_secrets_and_cv_upload_validates_pdf(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "config.yaml"
+    env_path = tmp_path / ".env"
+    (tmp_path / "data" / "logs").mkdir(parents=True, exist_ok=True)
+    db_url = f"sqlite:///{(tmp_path / 'data' / 'jobpilot.db').as_posix()}"
+
+    def _loader() -> Settings:
+        s = load_settings(config_path=cfg_path, env_file=env_path)
+        s.database_url = db_url
+        s.logs_dir = tmp_path / "data" / "logs"
+        s.profiles_dir = tmp_path / "profiles"
+        return s
+
+    app = create_app(
+        settings_loader=_loader,
+        config_path=cfg_path,
+        env_path=env_path,
+    )
+    client = TestClient(app)
+    headers = {"X-CSRF-Token": app.state.csrf_token}
+
+    save_resp = client.post(
+        "/settings",
+        headers=headers,
+        data={
+            "name": "Jane Doe",
+            "email": "jane@gmail.com",
+            "smtp_user": "jane@gmail.com",
+            "smtp_app_password": "my-secret-smtp-pass",
+            "llm_api_key": "my-secret-llm-key",
+            "country": "worldwide",
+            "keywords": "python",
+            "work_type": "any",
+            "posted_within_days": "14",
+            "min_llm_score": "80",
+            "sites": ["indeed"],
+            "practice_mode": "on",
+            "daily_cap": "12",
+            "require_review": "on",
+        },
+    )
+    assert save_resp.status_code == 200
+    assert "Settings saved" in save_resp.text
+    # Secrets must never be echoed back to the page
+    assert "my-secret-smtp-pass" not in save_resp.text
+    assert "my-secret-llm-key" not in save_resp.text
+    assert "my-secret-smtp-pass" not in cfg_path.read_text(encoding="utf-8")
+    assert "my-secret-llm-key" in env_path.read_text(encoding="utf-8")
+
+    # Non-PDF upload is rejected
+    bad_cv = client.post(
+        "/settings/cv",
+        headers=headers,
+        data={"variant": "it"},
+        files={"file": ("notes.txt", b"hello world", "text/plain")},
+    )
+    assert bad_cv.status_code == 400
+    assert "Only PDF files" in bad_cv.text
+
+    # Valid PDF upload succeeds
+    good_cv = client.post(
+        "/settings/cv",
+        headers=headers,
+        data={"variant": "it"},
+        files={"file": ("cv.pdf", b"%PDF-1.4\n...", "application/pdf")},
+    )
+    assert good_cv.status_code == 200
+    assert "cv_it.pdf" in good_cv.text
+
+    # Delete CV removes it
+    del_cv = client.post("/settings/cv/it/delete", headers=headers)
+    assert del_cv.status_code == 200
+    assert "Removed CV" in del_cv.text
+
+    # WordPress job site add / display / delete
+    bad_wp = client.post(
+        "/settings/sources/wordpress",
+        headers=headers,
+        data={"wp_name": "jobseeker", "wp_url": "not-a-url"},
+    )
+    assert bad_wp.status_code == 400
+
+    add_wp = client.post(
+        "/settings/sources/wordpress",
+        headers=headers,
+        data={"wp_name": "jobseeker", "wp_url": "https://jobseeker.lk"},
+    )
+    assert add_wp.status_code == 200
+    assert "jobseeker" in add_wp.text
+    assert "https://jobseeker.lk" in client.get("/settings").text
+
+    del_wp = client.post("/settings/sources/wordpress/jobseeker/delete", headers=headers)
+    assert del_wp.status_code == 200
+    assert "Removed" in del_wp.text
+
+
+def test_settings_test_buttons_and_health_page(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(
+        settings_loader=lambda: settings,
+        llm_checker=lambda _s: DiagnosticCheck(name="LLM API", status="PASS", detail="Key works"),
+        smtp_checker=lambda _s: DiagnosticCheck(
+            name="SMTP login", status="FAIL", detail="Bad password"
+        ),
+        diagnostics_runner=lambda **_kw: [
+            DiagnosticCheck(name="Config (config.yaml)", status="PASS", detail="Loaded"),
+            DiagnosticCheck(
+                name="SMTP login",
+                status="FAIL",
+                detail="Bad password",
+                fix="Check your App Password.",
+            ),
+        ],
+    )
+    client = TestClient(app)
+    headers = {"X-CSRF-Token": app.state.csrf_token}
+
+    llm_resp = client.post("/settings/test-llm", headers=headers, data={"llm_api_key": "abc"})
+    assert llm_resp.status_code == 200
+    assert "PASS: Key works" in llm_resp.text
+
+    smtp_resp = client.post("/settings/test-smtp", headers=headers, data={"smtp_user": "a@b.c"})
+    assert smtp_resp.status_code == 200
+    assert "FAIL: Bad password" in smtp_resp.text
+
+    health_resp = client.get("/health")
+    assert health_resp.status_code == 200
+    assert "Check your App Password." in health_resp.text
+
+    health_rerun = client.post("/health/run", headers=headers)
+    assert health_rerun.status_code == 200
+    assert "Needs attention" in health_rerun.text

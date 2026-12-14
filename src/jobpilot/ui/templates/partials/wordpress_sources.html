@@ -1,0 +1,37 @@
+<div id="wp-sources-list" style="margin-top: 0.5rem;">
+  {% if wp_error %}
+    <div class="notice notice-err">{{ wp_error }}</div>
+  {% endif %}
+  {% if wp_message %}
+    <div class="notice notice-ok">{{ wp_message }}</div>
+  {% endif %}
+
+  {% if settings.sources.wordpress %}
+    <div class="check-row" style="margin-bottom: 0.4rem;">
+      {% for board in settings.sources.wordpress %}
+        <span class="badge" style="display: inline-flex; align-items: center; gap: 0.4rem;">
+          <strong>{{ board.name }}</strong> ({{ board.url }})
+          <button type="button"
+                  style="border: none; background: transparent; cursor: pointer; font-weight: 700; padding: 0 0.2rem;"
+                  title="Remove {{ board.name }}"
+                  hx-post="/settings/sources/wordpress/{{ board.name }}/delete"
+                  hx-target="#wp-sources-list"
+                  hx-swap="outerHTML">
+            &times;
+          </button>
+        </span>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="muted" style="margin: 0.25rem 0;">No WordPress job sites configured.</p>
+  {% endif %}
+
+  {% if settings.sources.html %}
+    <div class="muted" style="margin-top: 0.35rem;">
+      HTML boards:
+      {% for board in settings.sources.html %}
+        <span class="badge">{{ board.name }}</span>
+      {% endfor %}
+    </div>
+  {% endif %}
+</div>

@@ -1,0 +1,219 @@
+{% extends "base.html" %}
+{% block title %}Settings - jobpilot{% endblock %}
+
+{% block content %}
+  {% if saved_message %}
+    <div class="notice notice-ok">{{ saved_message }}</div>
+  {% endif %}
+  {% if error_message %}
+    <div class="notice notice-err">{{ error_message }}</div>
+  {% endif %}
+
+  <div class="card">
+    <h2 style="margin-top: 0;">Your CVs (PDF only)</h2>
+    {% set cv_error = "" %}
+    {% set cv_message = "" %}
+    {% include "partials/cv_list.html" %}
+    <form style="margin-top: 0.85rem;"
+          hx-post="/settings/cv"
+          hx-target="#cv-list"
+          hx-swap="outerHTML"
+          hx-encoding="multipart/form-data">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid">
+        <div>
+          <label for="set-cv-variant">CV label (e.g. it, web, marketing)</label>
+          <input id="set-cv-variant" type="text" name="variant" value="default" required>
+        </div>
+        <div>
+          <label for="set-cv-file">PDF file</label>
+          <input id="set-cv-file" type="file" name="file" accept=".pdf,application/pdf" required>
+        </div>
+      </div>
+      <button class="btn" type="submit">Upload CV PDF</button>
+    </form>
+  </div>
+
+  <form method="post" action="/settings" id="settings-form">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+
+    <div class="card">
+      <h3 style="margin-top: 0;">Profile</h3>
+      <div class="form-grid">
+        <div>
+          <label for="set-name">Full name</label>
+          <input id="set-name" type="text" name="name" value="{{ profile.name }}" required>
+        </div>
+        <div>
+          <label for="set-email">Contact email</label>
+          <input id="set-email" type="email" name="email" value="{{ profile.email }}">
+        </div>
+        <div>
+          <label for="set-phone">Phone</label>
+          <input id="set-phone" type="text" name="phone" value="{{ profile.phone }}">
+        </div>
+        <div>
+          <label for="set-linkedin">LinkedIn URL</label>
+          <input id="set-linkedin" type="text" name="linkedin" value="{{ profile.linkedin }}">
+        </div>
+      </div>
+      <label for="set-sig">Email signature</label>
+      <textarea id="set-sig" name="signature" rows="3">{{ profile.signature }}</textarea>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top: 0;">Job preferences &amp; sites</h3>
+      <div class="form-grid">
+        <div>
+          <label for="set-keywords">Keywords (comma-separated)</label>
+          <input id="set-keywords" type="text" name="keywords" value="{{ settings.search.keywords | join(', ') }}" required>
+        </div>
+        <div>
+          <label for="set-country">Country (or "worldwide")</label>
+          <input id="set-country" type="text" name="country" value="{{ settings.search.country or 'worldwide' }}">
+        </div>
+        <div>
+          <label for="set-work-type">Work arrangement</label>
+          <select id="set-work-type" name="work_type">
+            {% for wt in work_types %}
+              <option value="{{ wt.value }}" {% if settings.search.work_type == wt %}selected{% endif %}>{{ wt.value | title }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div>
+          <label for="set-days">Posted within (days)</label>
+          <input id="set-days" type="number" name="posted_within_days" min="1" max="60" value="{{ settings.search.posted_within_days }}">
+        </div>
+        <div>
+          <label for="set-score">Minimum match score (0-100)</label>
+          <input id="set-score" type="number" name="min_llm_score" min="0" max="100" value="{{ settings.matching.min_llm_score }}">
+        </div>
+      </div>
+      <label>Job sites (via JobSpy)</label>
+      <div class="check-row">
+        {% for site in available_sites %}
+          <label class="check-label">
+            <input type="checkbox" name="sites" value="{{ site }}" {% if site in settings.sources.jobspy.sites %}checked{% endif %}>
+            {{ site }}
+          </label>
+        {% endfor %}
+      </div>
+
+      <label>Custom job sites (via WordPress REST API / HTML)</label>
+      {% set wp_error = "" %}
+      {% set wp_message = "" %}
+      {% include "partials/wordpress_sources.html" %}
+      <div class="form-grid" style="margin-top: 0.6rem;">
+        <div>
+          <input id="wp-name" type="text" name="wp_name" placeholder="Site name (e.g. jobseeker)">
+        </div>
+        <div>
+          <input id="wp-url" type="text" name="wp_url" placeholder="https://jobseeker.lk">
+        </div>
+      </div>
+      <button class="btn btn-sm"
+              type="button"
+              hx-post="/settings/sources/wordpress"
+              hx-include="#wp-name, #wp-url"
+              hx-target="#wp-sources-list"
+              hx-swap="outerHTML">
+        Add WordPress site
+      </button>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top: 0;">Email login (secrets stay in .env)</h3>
+      <div class="form-grid">
+        <div>
+          <label for="set-smtp-host">SMTP server</label>
+          <input id="set-smtp-host" type="text" name="smtp_host" value="{{ settings.smtp.host }}">
+        </div>
+        <div>
+          <label for="set-smtp-port">SMTP port</label>
+          <input id="set-smtp-port" type="number" name="smtp_port" value="{{ settings.smtp.port }}">
+        </div>
+        <div>
+          <label for="set-smtp-user">Gmail address</label>
+          <input id="set-smtp-user" type="email" name="smtp_user" value="{{ settings.smtp.user }}">
+        </div>
+        <div>
+          <label for="set-smtp-pass">
+            Gmail App Password
+            {% if secrets_status.has_smtp_password %}<span class="badge badge-ok">Configured</span>{% else %}<span class="badge badge-warn">Not set</span>{% endif %}
+          </label>
+          <input id="set-smtp-pass" type="password" name="smtp_app_password" value="" autocomplete="new-password"
+                 placeholder="Leave blank to keep saved password">
+        </div>
+      </div>
+      <button class="btn"
+              type="button"
+              hx-post="/settings/test-smtp"
+              hx-include="#set-smtp-host, #set-smtp-port, #set-smtp-user, #set-smtp-pass"
+              hx-target="#set-smtp-result"
+              hx-swap="innerHTML">
+        Test login
+      </button>
+      <div id="set-smtp-result" style="margin-top: 0.65rem;"></div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top: 0;">AI provider (key stays in .env)</h3>
+      <div class="form-grid">
+        <div>
+          <label for="set-llm-url">AI provider URL</label>
+          <input id="set-llm-url" type="text" name="llm_base_url" value="{{ settings.llm.base_url }}">
+        </div>
+        <div>
+          <label for="set-llm-model">Model name</label>
+          <input id="set-llm-model" type="text" name="llm_model" value="{{ settings.llm.model }}">
+        </div>
+      </div>
+      <label for="set-llm-key">
+        AI API key
+        {% if secrets_status.has_llm_key %}<span class="badge badge-ok">Configured</span>{% else %}<span class="badge badge-warn">Not set</span>{% endif %}
+      </label>
+      <input id="set-llm-key" type="password" name="llm_api_key" value="" autocomplete="new-password"
+             placeholder="Leave blank to keep saved API key">
+      <button class="btn"
+              type="button"
+              hx-post="/settings/test-llm"
+              hx-include="#set-llm-url, #set-llm-key"
+              hx-target="#set-llm-result"
+              hx-swap="innerHTML">
+        Test AI key
+      </button>
+      <div id="set-llm-result" style="margin-top: 0.65rem;"></div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top: 0;">Safety &amp; sending limits</h3>
+      <div class="check-row">
+        <label class="check-label">
+          <input id="set-practice-mode" type="checkbox" name="practice_mode" value="on"
+                 {% if settings.sending.dry_run %}checked{% endif %}
+                 onchange="if (!this.checked && !confirm('Turn off Practice mode? Real emails will be sent when you send approved applications.')) { this.checked = true; }">
+          Practice mode on (safe: preview emails without sending)
+        </label>
+        <label class="check-label">
+          <input type="checkbox" name="require_review" value="on" {% if settings.sending.require_review %}checked{% endif %}>
+          Require my approval before sending
+        </label>
+      </div>
+      <div class="form-grid">
+        <div>
+          <label for="set-daily-cap">Daily limit (emails per 24 hours)</label>
+          <input id="set-daily-cap" type="number" name="daily_cap" min="1" value="{{ settings.sending.daily_cap }}">
+        </div>
+        <div>
+          <label for="set-auto-approve">Auto-approve minimum score (blank = off)</label>
+          <input id="set-auto-approve" type="number" name="auto_approve_min_score" min="0" max="100"
+                 value="{{ settings.sending.auto_approve_min_score if settings.sending.auto_approve_min_score is not none else '' }}">
+        </div>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button class="btn btn-primary btn-lg" type="submit">Save settings</button>
+    </div>
+  </form>
+{% endblock %}

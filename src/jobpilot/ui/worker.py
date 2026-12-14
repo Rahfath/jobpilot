@@ -55,6 +55,8 @@ class MonitorWorker:
 
         self._cond = threading.Condition()
         self._stop_event = threading.Event()
+        self._wake_event = threading.Event()  # set by stop() or check_now() to end the wait
+        self._force_next = False  # True when the next cycle was requested with "Check now"
         self._thread: threading.Thread | None = None
         self._running = False
         self._current_stage = "Idle"
@@ -113,6 +115,8 @@ class MonitorWorker:
             if self._running:
                 return False
             self._stop_event.clear()
+            self._wake_event.clear()
+            self._force_next = False
             self._running = True
             self._last_error = None
             self._current_stage = "Starting..."
@@ -130,6 +134,7 @@ class MonitorWorker:
             if not self._running:
                 return False
             self._stop_event.set()
+            self._wake_event.set()
             thread = self._thread
             self._cond.notify_all()
         if thread is not None and thread.is_alive():
@@ -139,6 +144,21 @@ class MonitorWorker:
             self._current_stage = "Idle"
             self._cond.notify_all()
         self.emit("info", "Monitoring stopped.")
+        return True
+
+    def check_now(self) -> bool:
+        """Skip the remaining wait and start the next cycle now.
+
+        Does nothing (returns False) unless monitoring is running and waiting between cycles.
+        The forced cycle also ignores each site's own minimum wait.
+        """
+        with self._cond:
+            if not self._running or not self._current_stage.startswith("Waiting"):
+                return False
+            self._force_next = True
+            self._current_stage = "Starting next cycle..."
+        self.emit("info", "Checking now (skipping the wait).")
+        self._wake_event.set()
         return True
 
     def _set_stage(self, stage: str) -> None:
@@ -190,6 +210,7 @@ class MonitorWorker:
             app_ctx = AppContext(settings)
             pipeline = self._pipeline_factory(app_ctx)
 
+            force = False
             while not self._stop_event.is_set():
                 try:
                     with file_lock:
@@ -198,7 +219,7 @@ class MonitorWorker:
                             criteria,
                             self._profile_name,
                             answers.min_llm_score,
-                            respect_intervals=True,
+                            respect_intervals=not force,
                             on_stage=self._set_stage,
                             on_match=self._on_match,
                             on_draft=self._on_draft,
@@ -228,7 +249,11 @@ class MonitorWorker:
                 if self._stop_event.is_set():
                     break
                 self._set_stage("Waiting for next cycle...")
-                self._stop_event.wait(timeout=self._interval_seconds)
+                self._wake_event.wait(timeout=self._interval_seconds)
+                with self._cond:
+                    force = self._force_next and not self._stop_event.is_set()
+                    self._force_next = False
+                self._wake_event.clear()
         except Exception as exc:
             log.exception("UI worker crashed")
             with self._cond:

@@ -62,6 +62,7 @@ def test_diagnostics_flags_missing_cv_pdf(tmp_path: Path, monkeypatch: pytest.Mo
     assert "missing.pdf" in cv_check.detail
 
 
-def test_diagnostics_settings_type_smoke(tmp_path: Path) -> None:
+def test_diagnostics_settings_type_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
     s = Settings(_env_file=None, database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}")
     assert s.sending.dry_run is True

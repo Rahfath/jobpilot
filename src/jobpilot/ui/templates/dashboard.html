@@ -4,6 +4,17 @@
 {% block content %}
   {% include "partials/worker_panel.html" %}
 
+  <div class="card" style="padding: 0.75rem 1.25rem;">
+    <span class="muted"><strong>Active job sources:</strong></span>
+    {% if active_sources %}
+      {% for src in active_sources %}
+        <span class="badge">{{ src }}</span>
+      {% endfor %}
+    {% else %}
+      <span class="muted">None configured (<a href="/settings">configure in Settings</a>)</span>
+    {% endif %}
+  </div>
+
   <div class="stats-grid">
     <div class="stat-card">
       <div class="stat-label">Found</div>

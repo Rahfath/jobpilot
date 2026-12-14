@@ -1,0 +1,39 @@
+<div id="cv-list">
+  {% if cv_error %}
+    <div class="notice notice-err">{{ cv_error }}</div>
+  {% endif %}
+  {% if cv_message %}
+    <div class="notice notice-ok">{{ cv_message }}</div>
+  {% endif %}
+
+  {% if profile.resumes %}
+    <table>
+      <thead>
+        <tr>
+          <th>CV name / role</th>
+          <th>PDF file</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for variant, rel_path in profile.resumes.items() %}
+          <tr>
+            <td><strong>{{ variant }}</strong></td>
+            <td class="muted">{{ rel_path }}</td>
+            <td style="text-align: right;">
+              <button class="btn btn-sm"
+                      type="button"
+                      hx-post="/settings/cv/{{ variant }}/delete"
+                      hx-target="#cv-list"
+                      hx-swap="outerHTML">
+                Remove
+              </button>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted" style="margin: 0.25rem 0;">No CV PDFs uploaded yet.</p>
+  {% endif %}
+</div>
