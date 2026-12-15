@@ -1,6 +1,13 @@
 search:                         # defaults for the questions; `run --last` reuses your last answers
   keywords: [web developer, digital marketing]
-  country: qatar                # null = worldwide
+  country: null                 # null = worldwide, or e.g. sri lanka
+  city: ""                      # optional, e.g. Colombo
+  my_experience_years: null     # skip jobs asking for far more years than this
+  min_salary_monthly: null      # skip jobs that state lower pay (needs salary_currency)
+  salary_currency: ""           # e.g. LKR
+  use_cv_keywords: true         # also search for the job titles the AI finds in your CV
+  job_levels: []                # any of: intern, junior, mid, senior (empty = any)
+  job_types: []                 # any of: full_time, part_time, contract, internship
   work_type: any                # any | remote | hybrid | onsite
   posted_within_days: 7
   results_per_keyword: 50
@@ -33,6 +40,9 @@ filters:
   exclude_title_words: [intern, driver, nurse]
   treat_unknown_work_type_as: onsite
   skip_company_applied_within_days: 30
+  must_mention_words: []         # a job must mention at least one of these (empty = no rule)
+  require_relevance: true        # skip jobs unrelated to your keywords and CV skills (free check)
+  min_skill_hits: 1              # CV skills a job's text must mention when its title does not match
 
 matching:
   embed_model: BAAI/bge-small-en-v1.5

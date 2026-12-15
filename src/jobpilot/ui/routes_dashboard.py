@@ -62,6 +62,7 @@ async def dashboard_page(request: Request) -> HTMLResponse | RedirectResponse:
         "csrf_token": request.app.state.csrf_token,
         "active_nav": "dashboard",
         "counts": _dashboard_counts(app_ctx),
+        "funnel": app_ctx.repo.funnel_counts(),
         "worker": worker.status_snapshot(),
         "events": list(reversed(worker.recent_events()))[:30],
         "dry_run": settings.sending.dry_run,
@@ -146,10 +147,15 @@ async def event_stream(request: Request, once: bool = False) -> StreamingRespons
         if once:
             return
 
-        while True:
+        # The loop also ends when the server is shutting down, so an open browser tab
+        # cannot hold the shutdown (or touch a thread pool that is already closing).
+        while not request.app.state.shutting_down:
             if await request.is_disconnected():
                 break
-            events = await asyncio.to_thread(worker.wait_for_events, last_seq, 2.0)
+            try:
+                events = await asyncio.to_thread(worker.wait_for_events, last_seq, 2.0)
+            except RuntimeError:  # the thread pool is closed: the server is stopping
+                break
             if events:
                 for ev in events:
                     last_seq = ev.seq

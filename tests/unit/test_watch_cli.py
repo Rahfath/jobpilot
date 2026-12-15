@@ -68,13 +68,13 @@ def _fake_pipeline(fail_first_discover: bool = False, with_match: bool = False) 
         def __init__(self, ctx: object) -> None:
             pass
 
-        def discover(self, criteria: object, *, respect_intervals: bool = False) -> int:
+        def discover(self, criteria: object, **_kw: object) -> int:
             FakePipeline.discover_calls += 1
             if fail_first_discover and FakePipeline.discover_calls == 1:
                 raise RuntimeError("site exploded")
             return 2
 
-        def screen(self, criteria: object) -> ScreenReport:
+        def screen(self, criteria: object, **_kw: object) -> ScreenReport:
             return ScreenReport(screened=2, filtered_out=0)
 
         def match(

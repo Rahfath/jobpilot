@@ -92,8 +92,8 @@ def test_save_cv_pdf_accepts_pdf_and_rejects_non_pdf(tmp_path: Path) -> None:
         data=b"%PDF-1.4\nhello",
     )
     assert variant == "web_dev"
-    assert rel == Path("cv_web_dev.pdf")
-    assert (profiles_dir / "default" / "cv_web_dev.pdf").is_file()
+    assert rel == Path("resume.pdf")  # the uploaded name is kept
+    assert (profiles_dir / "default" / "resume.pdf").is_file()
 
     with pytest.raises(ValueError, match="Only PDF files"):
         save_cv_pdf(
@@ -112,3 +112,42 @@ def test_save_cv_pdf_accepts_pdf_and_rejects_non_pdf(tmp_path: Path) -> None:
             filename="fake.pdf",
             data=b"MZ-not-a-pdf",
         )
+
+
+def test_cv_keeps_its_own_name_and_never_overwrites_another_variants_file(tmp_path: Path) -> None:
+    profiles_dir = tmp_path / "profiles"
+    folder = profiles_dir / "default"
+    pdf = b"%PDF-1.4\nbody"
+
+    # Folders and odd characters are removed from the name; the rest is kept.
+    _, first = save_cv_pdf(
+        profiles_dir=profiles_dir,
+        variant="web",
+        filename="C:\\Users\\me\\My CV (2026)?.pdf",
+        data=pdf,
+    )
+    assert first == Path("My CV (2026).pdf")
+    assert (folder / first).is_file()
+
+    # Another variant uploading a file with the same name gets a different name.
+    _, second = save_cv_pdf(
+        profiles_dir=profiles_dir,
+        variant="marketing",
+        filename="My CV (2026)?.pdf",
+        data=b"%PDF-1.4\nother",
+        resumes={"web": first},
+    )
+    assert second == Path("My CV (2026) (2).pdf")
+    assert (folder / first).read_bytes() == pdf  # the first CV is untouched
+
+    # Re-uploading a variant with a new name replaces its old file.
+    _, third = save_cv_pdf(
+        profiles_dir=profiles_dir,
+        variant="web",
+        filename="Jane Doe CV.pdf",
+        data=pdf,
+        resumes={"web": first, "marketing": second},
+    )
+    assert third == Path("Jane Doe CV.pdf")
+    assert not (folder / first).exists()
+    assert (folder / second).is_file()  # the other variant's file stays

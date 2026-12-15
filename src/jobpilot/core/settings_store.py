@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from jobpilot.core.errors import ProfileError
 from jobpilot.core.models import CandidateProfile
 
 _SAFE_VARIANT_RE = re.compile(r"[^a-z0-9_-]+")
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9 ._()\-]+")
 
 
 @dataclass(frozen=True)
@@ -172,6 +174,14 @@ def sanitize_variant_name(variant: str) -> str:
     return cleaned or "cv"
 
 
+def safe_pdf_name(filename: str) -> str:
+    """Keep the uploaded file's own name, made safe: no folders, no odd characters, ends in .pdf."""
+    name = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()  # drop any folder part
+    stem = name[:-4] if name.lower().endswith(".pdf") else name
+    stem = _SAFE_FILENAME_RE.sub("_", stem).strip(" ._") or "cv"
+    return f"{stem[:100]}.pdf"
+
+
 def save_cv_pdf(
     *,
     profile_name: str = "default",
@@ -179,17 +189,32 @@ def save_cv_pdf(
     variant: str,
     filename: str,
     data: bytes,
+    resumes: Mapping[str, Path] | None = None,
 ) -> tuple[str, Path]:
-    """Validate that an upload is a real PDF and save it under the profile folder."""
+    """Validate that an upload is a real PDF and save it under the profile folder.
+
+    The file keeps its original name. `resumes` is the profile's current variant -> file map:
+    a file used by another variant is never overwritten (a " (2)" is added to the new name),
+    and the file this variant used before is removed once the new one is saved.
+    """
     if not filename.lower().endswith(".pdf"):
         raise ValueError("Only PDF files (.pdf) are allowed.")
     if not data.startswith(b"%PDF-"):
         raise ValueError("The uploaded file is not a valid PDF document.")
 
     safe_variant = sanitize_variant_name(variant)
+    current = dict(resumes or {})
+    previous = current.get(safe_variant)
+    used_by_others = {path.name.casefold() for key, path in current.items() if key != safe_variant}
+
     profile_dir = (profiles_dir / profile_name).resolve()
     profile_dir.mkdir(parents=True, exist_ok=True)
-    dest_name = f"cv_{safe_variant}.pdf"
+    base = safe_pdf_name(filename)
+    dest_name = base
+    counter = 2
+    while dest_name.casefold() in used_by_others:
+        dest_name = f"{base[:-4]} ({counter}).pdf"
+        counter += 1
     dest_path = (profile_dir / dest_name).resolve()
     if dest_path.parent != profile_dir:
         raise ValueError("Invalid CV filename.")
@@ -205,5 +230,11 @@ def save_cv_pdf(
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
+
+    # Remove the file this variant used before, unless it is the same file or shared.
+    if previous is not None and previous.name.casefold() not in used_by_others:
+        old_path = (profile_dir / previous.name).resolve()
+        if old_path != dest_path and old_path.parent == profile_dir and old_path.is_file():
+            old_path.unlink()
 
     return safe_variant, Path(dest_name)

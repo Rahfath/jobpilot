@@ -67,10 +67,28 @@
         <div>
           <label for="set-keywords">Keywords (comma-separated)</label>
           <input id="set-keywords" type="text" name="keywords" value="{{ settings.search.keywords | join(', ') }}" required>
+          <button class="btn btn-sm" type="button"
+                  hx-post="/settings/suggest-keywords"
+                  hx-params="llm_base_url,llm_api_key"
+                  hx-include="[name='llm_base_url'], [name='llm_api_key']"
+                  hx-target="#cv-suggestions"
+                  hx-swap="outerHTML"
+                  hx-indicator="#suggest-busy"
+                  style="margin-top: 0.4rem;">
+            Suggest from my CV
+          </button>
+          <span id="suggest-busy" class="muted htmx-indicator">Reading your CV...</span>
+          {% set suggestions = none %}
+          {% set suggest_error = "" %}
+          {% include "partials/cv_suggestions.html" %}
         </div>
         <div>
           <label for="set-country">Country (or "worldwide")</label>
           <input id="set-country" type="text" name="country" value="{{ settings.search.country or 'worldwide' }}">
+        </div>
+        <div>
+          <label for="set-city">City (optional)</label>
+          <input id="set-city" type="text" name="city" value="{{ settings.search.city }}" placeholder="e.g. Colombo">
         </div>
         <div>
           <label for="set-work-type">Work arrangement</label>
@@ -87,6 +105,61 @@
         <div>
           <label for="set-score">Minimum match score (0-100)</label>
           <input id="set-score" type="number" name="min_llm_score" min="0" max="100" value="{{ settings.matching.min_llm_score }}">
+        </div>
+        <div>
+          <label for="set-exp-years">Your years of experience (optional)</label>
+          <input id="set-exp-years" type="number" name="my_experience_years" min="0" max="60"
+                 value="{{ settings.search.my_experience_years if settings.search.my_experience_years is not none else '' }}"
+                 placeholder="Skips jobs asking for far more">
+        </div>
+        <div>
+          <label for="set-min-salary">Minimum monthly salary (optional)</label>
+          <input id="set-min-salary" type="number" name="min_salary_monthly" min="0"
+                 value="{{ settings.search.min_salary_monthly if settings.search.min_salary_monthly is not none else '' }}"
+                 placeholder="Only jobs that state pay are checked">
+        </div>
+        <div>
+          <label for="set-currency">Salary currency</label>
+          <input id="set-currency" type="text" name="salary_currency" maxlength="3"
+                 value="{{ settings.search.salary_currency }}" placeholder="e.g. LKR">
+        </div>
+      </div>
+      <div class="check-row">
+        <label class="check-label">
+          <input type="checkbox" name="use_cv_keywords" value="on" {% if settings.search.use_cv_keywords %}checked{% endif %}>
+          Also search for the job titles found in my CV
+        </label>
+        <label class="check-label">
+          <input type="checkbox" name="require_relevance" value="on" {% if settings.filters.require_relevance %}checked{% endif %}>
+          Skip jobs unrelated to my keywords or CV skills
+        </label>
+      </div>
+      <label>Job level (leave all unticked for any)</label>
+      <div class="check-row">
+        {% for value, label in level_options %}
+          <label class="check-label">
+            <input type="checkbox" name="job_levels" value="{{ value }}" {% if value in settings.search.job_levels %}checked{% endif %}>
+            {{ label }}
+          </label>
+        {% endfor %}
+      </div>
+      <label>Job type (leave all unticked for any)</label>
+      <div class="check-row">
+        {% for value, label in type_options %}
+          <label class="check-label">
+            <input type="checkbox" name="job_types" value="{{ value }}" {% if value in settings.search.job_types %}checked{% endif %}>
+            {{ label }}
+          </label>
+        {% endfor %}
+      </div>
+      <div class="form-grid">
+        <div>
+          <label for="set-exclude">Never show titles containing (comma-separated)</label>
+          <input id="set-exclude" type="text" name="exclude_words" value="{{ settings.filters.exclude_title_words | join(', ') }}" placeholder="e.g. driver, nurse">
+        </div>
+        <div>
+          <label for="set-must">Must mention one of (comma-separated, optional)</label>
+          <input id="set-must" type="text" name="must_mention" value="{{ settings.filters.must_mention_words | join(', ') }}" placeholder="e.g. python, react">
         </div>
       </div>
       <label>Job sites (via JobSpy)</label>
@@ -216,4 +289,5 @@
       <button class="btn btn-primary btn-lg" type="submit">Save settings</button>
     </div>
   </form>
+  {% include "partials/cv_suggest_script.html" %}
 {% endblock %}

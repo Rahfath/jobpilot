@@ -42,6 +42,24 @@
     </div>
   </div>
 
+  {% if funnel.found %}
+  <div class="card">
+    <h3 style="margin-top: 0;">Where your jobs went</h3>
+    <p class="muted" style="margin: 0 0 0.4rem 0;">
+      Found <strong>{{ funnel.found }}</strong>
+      &rarr; skipped by your filters <strong>{{ funnel.filtered_out }}</strong>
+      &rarr; dropped as unlike your CV <strong>{{ funnel.similarity_dropped }}</strong>
+      &rarr; scored by AI <strong>{{ funnel.ai_scored }}</strong>
+      &rarr; matched <strong>{{ funnel.matched }}</strong>
+      {% if funnel.waiting %}&middot; still waiting <strong>{{ funnel.waiting }}</strong>{% endif %}
+    </p>
+    <p class="muted" style="margin: 0;">
+      Only the "scored by AI" step costs money. If many AI-scored jobs end up not matching,
+      tighten your keywords or filters in Settings.
+    </p>
+  </div>
+  {% endif %}
+
   <div class="card">
     <h3 style="margin-top: 0;">Live feed</h3>
     <ul id="live-feed" class="feed-list">

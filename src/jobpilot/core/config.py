@@ -16,7 +16,7 @@ from pydantic_settings import (
 )
 
 from jobpilot.core.errors import ConfigError, ProfileError
-from jobpilot.core.models import CandidateProfile, WorkType
+from jobpilot.core.models import CandidateProfile, JobLevel, JobType, WorkType
 
 # Lets load_settings() pass a custom config path into Settings without changing its signature.
 _CONFIG_PATH: ContextVar[Path] = ContextVar("_CONFIG_PATH", default=Path("config.yaml"))
@@ -29,7 +29,14 @@ class SearchSettings(BaseModel):
     """Default search options; the run wizard can override them."""
 
     keywords: list[str] = Field(default_factory=lambda: ["web developer", "digital marketing"])
-    country: str | None = "qatar"
+    country: str | None = None  # None means worldwide
+    city: str = ""  # optional, narrows the place searched, e.g. "Colombo"
+    my_experience_years: int | None = Field(default=None, ge=0, le=60)  # skip jobs asking far more
+    min_salary_monthly: int | None = Field(default=None, ge=0)  # skip jobs that pay clearly less
+    salary_currency: str = ""  # currency of min_salary_monthly, e.g. "LKR"; salary rule needs it
+    job_levels: list[JobLevel] = Field(default_factory=list)  # e.g. [junior, mid]; empty = any
+    job_types: list[JobType] = Field(default_factory=list)  # e.g. [full_time]; empty = any
+    use_cv_keywords: bool = True  # also search for the job titles found in your CV
     work_type: WorkType = WorkType.ANY
     posted_within_days: int = Field(default=7, ge=1, le=60)
     results_per_keyword: int = Field(default=50, ge=1, le=500)
@@ -85,6 +92,10 @@ class FilterSettings(BaseModel):
     exclude_title_words: list[str] = Field(default_factory=lambda: ["intern", "driver", "nurse"])
     treat_unknown_work_type_as: WorkType = WorkType.ONSITE
     skip_company_applied_within_days: int = Field(default=30, ge=0)
+    must_mention_words: list[str] = Field(default_factory=list)  # job must contain one of these
+    require_relevance: bool = True  # skip jobs unrelated to your keywords and CV skills
+    min_skill_hits: int = Field(default=1, ge=1)  # CV skills a job must mention to count
+    experience_tolerance_years: int = Field(default=1, ge=0)  # extra years asked that are still OK
 
 
 class MatchingSettings(BaseModel):

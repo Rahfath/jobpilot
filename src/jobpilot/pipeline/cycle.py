@@ -37,9 +37,11 @@ def run_cycle_stages(
     """
     notify = on_stage or (lambda _text: None)
     notify("Discovering jobs...")
-    added = pipeline.discover(criteria, respect_intervals=respect_intervals)
+    added = pipeline.discover(
+        criteria, respect_intervals=respect_intervals, profile_name=profile_name
+    )
     notify("Filtering postings...")
-    screen_report = pipeline.screen(criteria)
+    screen_report = pipeline.screen(criteria, profile_name=profile_name)
     notify("Matching against CVs...")
     match_report = pipeline.match(
         profile_name=profile_name, min_llm_score=min_llm_score, on_match=on_match

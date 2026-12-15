@@ -9,7 +9,7 @@ import typer
 from pydantic import BaseModel, Field
 
 from jobpilot.core.config import Settings
-from jobpilot.core.models import SearchCriteria, WorkType
+from jobpilot.core.models import JobLevel, JobType, SearchCriteria, WorkType
 
 
 class RunAnswers(BaseModel):
@@ -20,6 +20,13 @@ class RunAnswers(BaseModel):
     work_type: WorkType = WorkType.ANY
     posted_within_days: int = Field(default=7, ge=1, le=60)
     min_llm_score: int = Field(default=70, ge=0, le=100)
+    # Optional extras taken from config.yaml; the wizard keeps them as they are.
+    city: str = ""
+    my_experience_years: int | None = Field(default=None, ge=0, le=60)
+    min_salary_monthly: int | None = Field(default=None, ge=0)
+    salary_currency: str = ""
+    job_levels: list[JobLevel] = Field(default_factory=list)
+    job_types: list[JobType] = Field(default_factory=list)
 
     def to_criteria(self, results_per_keyword: int) -> SearchCriteria:
         """Convert the answers into the SearchCriteria the pipeline uses."""
@@ -29,6 +36,12 @@ class RunAnswers(BaseModel):
             work_type=self.work_type,
             posted_within_days=self.posted_within_days,
             results_per_keyword=results_per_keyword,
+            city=self.city,
+            my_experience_years=self.my_experience_years,
+            min_salary_monthly=self.min_salary_monthly,
+            salary_currency=self.salary_currency,
+            job_levels=self.job_levels,
+            job_types=self.job_types,
         )
 
 
@@ -40,6 +53,12 @@ def default_answers(settings: Settings) -> RunAnswers:
         work_type=settings.search.work_type,
         posted_within_days=settings.search.posted_within_days,
         min_llm_score=settings.matching.min_llm_score,
+        city=settings.search.city,
+        my_experience_years=settings.search.my_experience_years,
+        min_salary_monthly=settings.search.min_salary_monthly,
+        salary_currency=settings.search.salary_currency,
+        job_levels=list(settings.search.job_levels),
+        job_types=list(settings.search.job_types),
     )
 
 
@@ -119,10 +138,12 @@ def prompt_run_answers(defaults: RunAnswers) -> RunAnswers:
         )
     )
 
-    return RunAnswers(
-        keywords=keywords,
-        country=country,
-        work_type=WorkType(raw_work),
-        posted_within_days=int(raw_days),
-        min_llm_score=int(raw_score),
+    return defaults.model_copy(
+        update={
+            "keywords": keywords,
+            "country": country,
+            "work_type": WorkType(raw_work),
+            "posted_within_days": int(raw_days),
+            "min_llm_score": int(raw_score),
+        }
     )

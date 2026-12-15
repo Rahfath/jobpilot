@@ -9,6 +9,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+# Seniority and employment type a job can be filtered by (empty selection = any).
+JobLevel = Literal["intern", "junior", "mid", "senior"]
+JobType = Literal["full_time", "part_time", "contract", "internship"]
+JOB_LEVELS: tuple[str, ...] = ("intern", "junior", "mid", "senior")
+JOB_TYPES: tuple[str, ...] = ("full_time", "part_time", "contract", "internship")
+
 
 class WorkType(StrEnum):
     """Where the work happens: remote, hybrid, onsite, or not stated."""
@@ -44,6 +50,12 @@ class SearchCriteria(BaseModel):
     work_type: WorkType = WorkType.ANY
     posted_within_days: int = Field(default=7, ge=1, le=60)  # only jobs this recent
     results_per_keyword: int = Field(default=50, ge=1, le=500)
+    city: str = ""  # optional; combined with the country when searching
+    my_experience_years: int | None = Field(default=None, ge=0, le=60)
+    min_salary_monthly: int | None = Field(default=None, ge=0)
+    salary_currency: str = ""  # the currency of min_salary_monthly
+    job_levels: list[JobLevel] = Field(default_factory=list)  # empty = any level
+    job_types: list[JobType] = Field(default_factory=list)  # empty = any type
 
     @field_validator("work_type")
     @classmethod

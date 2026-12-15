@@ -135,6 +135,9 @@ def test_match_and_status_cli_end_to_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    # These tests script the AI answers one by one, so keep the CV-reading step out of them.
+    monkeypatch.setenv("JOBPILOT_SEARCH__USE_CV_KEYWORDS", "false")
+    monkeypatch.setenv("JOBPILOT_FILTERS__REQUIRE_RELEVANCE", "false")
     assert runner.invoke(app, ["init"]).exit_code == 0
 
     profile_dir = tmp_path / "profiles" / "default"

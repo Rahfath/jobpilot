@@ -1,0 +1,17 @@
+{% if entries %}
+  {% for e in entries %}
+    <li class="feed-item">
+      <span class="feed-time">{{ e.time }}</span>
+      {% if e.level in ('ERROR', 'CRITICAL') %}
+        <span class="badge badge-err">{{ e.level }}</span>
+      {% elif e.level == 'WARNING' %}
+        <span class="badge badge-warn">WARNING</span>
+      {% else %}
+        <span class="badge">{{ e.level }}</span>
+      {% endif %}
+      <span style="white-space: pre-wrap; overflow-wrap: anywhere;">{{ e.message }}</span>
+    </li>
+  {% endfor %}
+{% else %}
+  <li class="feed-item muted">Nothing logged yet. Start monitoring and activity will appear here.</li>
+{% endif %}

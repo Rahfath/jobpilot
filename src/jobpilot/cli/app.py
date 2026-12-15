@@ -275,6 +275,12 @@ def discover(
         work_type=work_type or settings.search.work_type,
         posted_within_days=days or settings.search.posted_within_days,
         results_per_keyword=results or settings.search.results_per_keyword,
+        city=settings.search.city,
+        my_experience_years=settings.search.my_experience_years,
+        min_salary_monthly=settings.search.min_salary_monthly,
+        salary_currency=settings.search.salary_currency,
+        job_levels=settings.search.job_levels,
+        job_types=settings.search.job_types,
     )
 
     app_ctx = AppContext(settings)
@@ -313,11 +319,17 @@ def match(
         work_type=work_type or settings.search.work_type,
         posted_within_days=settings.search.posted_within_days,
         results_per_keyword=settings.search.results_per_keyword,
+        city=settings.search.city,
+        my_experience_years=settings.search.my_experience_years,
+        min_salary_monthly=settings.search.min_salary_monthly,
+        salary_currency=settings.search.salary_currency,
+        job_levels=settings.search.job_levels,
+        job_types=settings.search.job_types,
     )
 
     app_ctx = AppContext(settings)
     pipeline = Pipeline(app_ctx)
-    screen_report = pipeline.screen(criteria)
+    screen_report = pipeline.screen(criteria, profile_name=profile_name)
     match_report = pipeline.match(profile_name=profile_name)
 
     console.print(

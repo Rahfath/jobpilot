@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,8 @@ from pydantic import SecretStr, ValidationError
 
 from jobpilot.context import AppContext
 from jobpilot.core.config import Settings, WordPressBoardSettings
-from jobpilot.core.models import WorkType
+from jobpilot.core.errors import ProfileError
+from jobpilot.core.models import JOB_LEVELS, JOB_TYPES, WorkType
 from jobpilot.core.settings_store import (
     load_or_default_profile,
     masked_secrets_status,
@@ -20,6 +23,7 @@ from jobpilot.core.settings_store import (
     save_profile,
     save_settings,
 )
+from jobpilot.matching.suggest import CvSuggestions
 from jobpilot.ui.templating import render_template
 
 router = APIRouter()
@@ -32,6 +36,53 @@ AVAILABLE_SITES: tuple[str, ...] = (
     "glassdoor",
     "zip_recruiter",
 )
+
+
+def _optional_int(raw: str | None, label: str) -> int | None:
+    """Blank means "not set"; anything else must be a whole number."""
+    clean = (raw or "").strip().replace(",", "")
+    if not clean:
+        return None
+    try:
+        value = int(clean)
+    except ValueError:
+        raise ValueError(f"{label} must be a whole number.") from None
+    if value < 0:
+        raise ValueError(f"{label} cannot be negative.")
+    return value
+
+
+def default_cv_suggester(settings: Settings, profile_name: str) -> CvSuggestions:
+    """Read the uploaded CVs (once; the result is cached) and suggest keywords and experience.
+
+    The same cached result also feeds the job search and the relevance filter.
+    """
+    from jobpilot.infra.llm import LLMClient
+    from jobpilot.matching.cvterms import load_cv_terms, merge_terms
+    from jobpilot.matching.suggest import suggestions_from_terms
+
+    profile = load_or_default_profile(profile_name, settings.profiles_dir)
+    if not profile.resumes:
+        raise ProfileError("Upload a CV first, then try again.")
+    found = load_cv_terms(
+        profile_name, settings.profiles_dir, profile, lambda: LLMClient(settings.llm)
+    )
+    return suggestions_from_terms(merge_terms(found))
+
+
+CvSuggester = Callable[[Settings, str], CvSuggestions]
+
+
+def _word_list(raw: str) -> list[str]:
+    """Comma-separated words, trimmed, without blanks or repeats (ignoring case)."""
+    seen: set[str] = set()
+    words: list[str] = []
+    for part in raw.split(","):
+        word = part.strip()
+        if word and word.casefold() not in seen:
+            seen.add(word.casefold())
+            words.append(word)
+    return words
 
 
 def _parse_keywords(raw: str) -> list[str]:
@@ -58,6 +109,18 @@ def _settings_context(
         "profile": profile,
         "secrets_status": secrets_status,
         "available_sites": AVAILABLE_SITES,
+        "level_options": [
+            ("intern", "Intern / trainee"),
+            ("junior", "Junior / entry"),
+            ("mid", "Mid-level"),
+            ("senior", "Senior / lead"),
+        ],
+        "type_options": [
+            ("full_time", "Full-time"),
+            ("part_time", "Part-time"),
+            ("contract", "Contract"),
+            ("internship", "Internship"),
+        ],
         "work_types": [wt for wt in WorkType if wt != WorkType.UNKNOWN],
         "dry_run": settings.sending.dry_run,
         "daily_cap": settings.sending.daily_cap,
@@ -83,8 +146,41 @@ def _apply_form_to_settings(
     daily_cap: int,
     require_review: bool,
     auto_approve_min_score: str,
+    city: str | None = None,
+    my_experience_years: str | None = None,
+    min_salary_monthly: str | None = None,
+    salary_currency: str | None = None,
+    exclude_words: str | None = None,
+    must_mention: str | None = None,
+    job_levels: list[str] | None = None,
+    job_types: list[str] | None = None,
+    use_cv_keywords: bool | None = None,
+    require_relevance: bool | None = None,
 ) -> Settings:
     updated = current.model_copy(deep=True)
+    # None means the form did not include the field, so the saved value stays.
+    if city is not None:
+        updated.search.city = city.strip()
+    if my_experience_years is not None:
+        updated.search.my_experience_years = _optional_int(
+            my_experience_years, "Years of experience"
+        )
+    if min_salary_monthly is not None:
+        updated.search.min_salary_monthly = _optional_int(min_salary_monthly, "Minimum salary")
+    if salary_currency is not None:
+        updated.search.salary_currency = salary_currency.strip().upper()
+    if use_cv_keywords is not None:
+        updated.search.use_cv_keywords = use_cv_keywords
+    if require_relevance is not None:
+        updated.filters.require_relevance = require_relevance
+    if exclude_words is not None:
+        updated.filters.exclude_title_words = _word_list(exclude_words)
+    if must_mention is not None:
+        updated.filters.must_mention_words = _word_list(must_mention)
+    if job_levels is not None:
+        updated.search.job_levels = [x for x in JOB_LEVELS if x in job_levels]  # type: ignore[misc]
+    if job_types is not None:
+        updated.search.job_types = [x for x in JOB_TYPES if x in job_types]  # type: ignore[misc]
     updated.search.keywords = _parse_keywords(keywords)
     clean_country = country.strip()
     updated.search.country = (
@@ -108,6 +204,23 @@ def _apply_form_to_settings(
     return Settings.model_validate(updated.model_dump())
 
 
+async def _read_cv_after_upload(request: Request, settings: Settings, profile_name: str) -> str:
+    """Read the new CV with the AI so searching can start from it. Never fails the upload.
+
+    Skipped when no AI key is saved yet; the first search then reads the CV instead.
+    """
+    if settings.llm.api_key is None or not settings.llm.api_key.get_secret_value().strip():
+        return "Add your AI key in Settings so jobpilot can read it and suggest searches."
+    suggester: CvSuggester = request.app.state.cv_suggester
+    try:
+        found = await asyncio.to_thread(suggester, settings, profile_name)
+    except Exception as exc:  # the CV is saved either way
+        return f"Saved, but reading it failed: {exc}"
+    if found.keywords:
+        return "Read your CV. Searches will include: " + ", ".join(found.keywords[:4]) + "."
+    return "Read your CV, but found no job titles in it."
+
+
 @router.get("/setup", response_class=HTMLResponse)
 async def setup_page(request: Request) -> HTMLResponse:
     """Render the first-run setup wizard."""
@@ -124,7 +237,7 @@ async def setup_save(
     llm_base_url: str = Form("https://generativelanguage.googleapis.com/v1beta/openai/"),
     llm_model: str = Form("gemini-2.5-flash"),
     llm_api_key: str = Form(""),
-    country: str = Form("qatar"),
+    country: str = Form("worldwide"),
     keywords: str = Form("web developer, digital marketing"),
     work_type: str = Form("any"),
     posted_within_days: int = Form(7),
@@ -180,6 +293,7 @@ async def setup_save(
                     variant=cv_variant,
                     filename=cv_file.filename,
                     data=raw,
+                    resumes=profile.resumes,
                 )
                 profile.resumes[safe_var] = rel_path
 
@@ -225,6 +339,16 @@ async def settings_save(
     daily_cap: int = Form(15),
     require_review: str = Form("off"),
     auto_approve_min_score: str = Form(""),
+    city: str = Form(""),
+    my_experience_years: str = Form(""),
+    min_salary_monthly: str = Form(""),
+    salary_currency: str = Form(""),
+    exclude_words: str = Form(""),
+    must_mention: str = Form(""),
+    use_cv_keywords: str = Form("off"),
+    require_relevance: str = Form("off"),
+    job_levels: list[str] = Form(default=[]),  # noqa: B008
+    job_types: list[str] = Form(default=[]),  # noqa: B008
 ) -> HTMLResponse:
     """Validate and save settings to config.yaml, profile.yaml, and .env (secrets)."""
     settings: Settings = request.app.state.settings_loader()
@@ -249,6 +373,16 @@ async def settings_save(
             daily_cap=daily_cap,
             require_review=(require_review == "on"),
             auto_approve_min_score=auto_approve_min_score,
+            city=city,
+            my_experience_years=my_experience_years,
+            min_salary_monthly=min_salary_monthly,
+            salary_currency=salary_currency,
+            exclude_words=exclude_words,
+            must_mention=must_mention,
+            job_levels=job_levels,
+            job_types=job_types,
+            use_cv_keywords=(use_cv_keywords == "on"),
+            require_relevance=(require_relevance == "on"),
         )
         saved = save_settings(
             updated_settings,
@@ -289,18 +423,20 @@ async def upload_cv(
     raw = await file.read()
 
     try:
+        profile = load_or_default_profile(profile_name, settings.profiles_dir)
         safe_var, rel_path = save_cv_pdf(
             profile_name=profile_name,
             profiles_dir=settings.profiles_dir,
             variant=variant,
             filename=file.filename or "",
             data=raw,
+            resumes=profile.resumes,
         )
-        profile = load_or_default_profile(profile_name, settings.profiles_dir)
         if not profile.name:
             profile.name = "Your Name"
         profile.resumes[safe_var] = rel_path
         save_profile(profile, profile_name=profile_name, profiles_dir=settings.profiles_dir)
+        cv_note = await _read_cv_after_upload(request, settings, profile_name)
     except ValueError as exc:
         profile = load_or_default_profile(profile_name, settings.profiles_dir)
         return render_template(
@@ -322,7 +458,7 @@ async def upload_cv(
             "request": request,
             "profile": profile,
             "cv_error": "",
-            "cv_message": f"Uploaded CV '{safe_var}' ({rel_path.name}).",
+            "cv_message": f"Uploaded CV '{safe_var}' ({rel_path.name}). {cv_note}".strip(),
         },
     )
 
@@ -352,6 +488,35 @@ async def delete_cv(request: Request, variant: str) -> HTMLResponse:
             "cv_message": f"Removed CV '{variant}'." if rel_path else "",
         },
     )
+
+
+@router.post("/settings/suggest-keywords", response_class=HTMLResponse)
+async def suggest_keywords(
+    request: Request,
+    llm_base_url: str = Form(""),
+    llm_api_key: str = Form(""),
+) -> HTMLResponse:
+    """Suggest search keywords and years of experience from the uploaded CV (uses the AI key).
+
+    An AI address or key typed on the page (not saved yet) is used for this request only.
+    """
+    settings: Settings = request.app.state.settings_loader()
+    if llm_base_url.strip() or llm_api_key.strip():
+        settings = settings.model_copy(deep=True)
+        if llm_base_url.strip():
+            settings.llm.base_url = llm_base_url.strip()
+        if llm_api_key.strip():
+            settings.llm.api_key = SecretStr(llm_api_key.strip())
+    profile_name: str = request.app.state.profile_name
+    suggester: CvSuggester = request.app.state.cv_suggester
+    context: dict[str, Any] = {"request": request, "suggestions": None, "suggest_error": ""}
+    try:
+        context["suggestions"] = await asyncio.to_thread(suggester, settings, profile_name)
+    except ProfileError as exc:
+        context["suggest_error"] = str(exc)
+    except Exception as exc:  # AI key missing, network down, bad reply: show it, never crash
+        context["suggest_error"] = f"Could not get suggestions: {exc}"
+    return render_template(request, "partials/cv_suggestions.html", context)
 
 
 @router.post("/settings/test-smtp", response_class=HTMLResponse)

@@ -1,0 +1,20 @@
+<div id="cv-suggestions" style="margin-top: 0.5rem;">
+  {% if suggest_error %}
+    <div class="notice notice-err">{{ suggest_error }}</div>
+  {% elif suggestions %}
+    <p class="muted" style="margin: 0 0 0.4rem 0;">Click a suggestion to add it to your keywords.</p>
+    <div class="check-row">
+      {% for kw in suggestions.keywords %}
+        <button class="btn btn-sm" type="button" data-keyword="{{ kw }}" onclick="addKeyword(this)">+ {{ kw }}</button>
+      {% endfor %}
+      {% if suggestions.years_experience is not none %}
+        <button class="btn btn-sm" type="button" data-years="{{ suggestions.years_experience }}" onclick="useYears(this)">
+          Use {{ suggestions.years_experience }} years of experience
+        </button>
+      {% endif %}
+    </div>
+    {% if not suggestions.keywords %}
+      <p class="muted">The AI found nothing to suggest from this CV.</p>
+    {% endif %}
+  {% endif %}
+</div>

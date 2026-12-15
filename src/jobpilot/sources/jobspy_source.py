@@ -66,7 +66,8 @@ class JobSpySource:
                 log.warning("No usable job sites left for this country; nothing to search.")
                 return
 
-        place = f" in {criteria.country}" if criteria.country else ""
+        place_name = ", ".join(part for part in (criteria.city.strip(), criteria.country) if part)
+        place = f" in {place_name}" if place_name else ""
         for keyword in criteria.keywords:
             try:
                 frame = scrape_jobs(  # returns a pandas table of results
@@ -74,7 +75,8 @@ class JobSpySource:
                     search_term=keyword,
                     # Google Jobs reads only this field
                     google_search_term=f"{keyword} jobs{place}",
-                    location=criteria.country,  # LinkedIn and Google accept any place name
+                    # LinkedIn, Indeed and Google accept a city and country as free text
+                    location=place_name or None,
                     # None means "not given": JobSpy skips it instead of rejecting the call.
                     country_indeed=indeed_country,
                     is_remote=criteria.work_type is WorkType.REMOTE,
@@ -103,14 +105,41 @@ def _date(value: object) -> date | None:
     return value.date() if isinstance(value, datetime) else value
 
 
+_MONTHS_PER = {"yearly": 1 / 12, "monthly": 1.0, "weekly": 52 / 12, "daily": 22.0, "hourly": 160.0}
+
+
+def _salary_line(row: Mapping[str, object]) -> str | None:
+    """A "Salary (monthly): low-high CUR" line, or None when the board gave no usable pay.
+
+    Pay is converted to a monthly figure so one number can be compared with your minimum.
+    The line is added to the description, which is where the salary filter reads it.
+    """
+    factor = _MONTHS_PER.get((_text(row.get("interval")) or "").lower())
+    currency = _text(row.get("currency"))
+    amounts: list[int] = []
+    for key in ("min_amount", "max_amount"):
+        raw = row.get(key)
+        if factor is not None and isinstance(raw, int | float) and not math.isnan(raw) and raw > 0:
+            amounts.append(round(raw * factor))
+    if not amounts or not currency or len(currency) != 3:
+        return None
+    low, high = min(amounts), max(amounts)
+    span = f"{low}-{high}" if high != low else str(low)
+    return f"Salary (monthly): {span} {currency.upper()}"
+
+
 def _to_posting(row: Mapping[str, object]) -> JobPosting:
     """Map one JobSpy result row onto our JobPosting model."""
     emails = _text(row.get("emails"))
+    description = _text(row.get("description")) or ""
+    salary = _salary_line(row)
+    if salary:
+        description = f"{description}\n\n{salary}".strip()
     return JobPosting(
         source=f"jobspy:{_text(row.get('site')) or 'unknown'}",
         title=_text(row.get("title")) or "Untitled",
         company=_text(row.get("company")) or "Unknown company",
-        description=_text(row.get("description")) or "",
+        description=description,
         location=_text(row.get("location")),
         # Prefer the direct link to the company's page over the job board's link.
         url=_text(row.get("job_url_direct")) or _text(row.get("job_url")),

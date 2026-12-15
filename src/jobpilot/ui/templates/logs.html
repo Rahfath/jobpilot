@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Logs - jobpilot{% endblock %}
+
+{% block content %}
+  <div class="card">
+    <div class="worker-row">
+      <div>
+        <h2 style="margin: 0 0 0.25rem 0;">Logs</h2>
+        <p class="muted" style="margin: 0;">
+          What jobpilot has been doing, newest first. Keys and passwords are hidden.
+        </p>
+      </div>
+      <div>
+        <a class="btn" href="/logs/download">Download log</a>
+      </div>
+    </div>
+    <div class="check-row" style="margin-top: 0.75rem;">
+      <label class="check-label" for="log-level">Show</label>
+      <select id="log-level" name="level"
+              hx-get="/logs/list" hx-target="#log-list" hx-swap="innerHTML" hx-trigger="change">
+        <option value="all" {% if level == 'all' %}selected{% endif %}>Everything</option>
+        <option value="warnings" {% if level == 'warnings' %}selected{% endif %}>Warnings and errors</option>
+        <option value="errors" {% if level == 'errors' %}selected{% endif %}>Errors only</option>
+      </select>
+      <label class="check-label">
+        <input id="log-auto" type="checkbox" checked> Refresh automatically
+      </label>
+    </div>
+    <p class="muted" style="margin: 0.75rem 0 0 0;">
+      <strong>429</strong> means LinkedIn is limiting requests: wait, or search less often.
+      <strong>Could not read search terms from your CV</strong> usually means no CV is uploaded
+      or no AI key is saved. The log keeps about the last 6 MB of activity and survives closing
+      the tool.
+    </p>
+  </div>
+
+  <div class="card">
+    <ul id="log-list" class="feed-list"
+        hx-get="/logs/list"
+        hx-include="#log-level"
+        hx-trigger="every 4s [document.getElementById('log-auto').checked]"
+        hx-swap="innerHTML">
+      {% include "partials/log_list.html" %}
+    </ul>
+  </div>
+{% endblock %}

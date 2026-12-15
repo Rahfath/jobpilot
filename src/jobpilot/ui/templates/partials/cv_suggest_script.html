@@ -1,0 +1,17 @@
+<script>
+  function addKeyword(btn) {
+    const field = document.querySelector('input[name="keywords"]');
+    const word = btn.dataset.keyword;
+    const current = field.value.split(",").map(function (x) { return x.trim(); }).filter(Boolean);
+    if (!current.some(function (x) { return x.toLowerCase() === word.toLowerCase(); })) {
+      current.push(word);
+    }
+    field.value = current.join(", ");
+    btn.disabled = true;
+  }
+  function useYears(btn) {
+    const field = document.querySelector('input[name="my_experience_years"]');
+    if (field) { field.value = btn.dataset.years; }
+    btn.disabled = true;
+  }
+</script>

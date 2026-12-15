@@ -227,6 +227,39 @@ class JobRepository:
             ).all()
             return {JobStatus(status): int(count) for status, count in rows}
 
+    def funnel_counts(self) -> dict[str, int]:
+        """How many jobs reached each step, to show where the work (and AI cost) goes.
+
+        found -> filtered out (free rules) -> dropped by CV similarity (free) -> scored by the AI
+        (costs money) -> matched. Jobs still waiting for matching are counted as `waiting`.
+        """
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(
+                    JobRow.status, func.count(JobRow.id), func.count(JobRow.match_score)
+                ).group_by(JobRow.status)
+            ).all()
+        by_status = {JobStatus(status): (int(total), int(scored)) for status, total, scored in rows}
+
+        def total(*statuses: JobStatus) -> int:
+            return sum(by_status.get(status, (0, 0))[0] for status in statuses)
+
+        low_total, low_scored = by_status.get(JobStatus.LOW_MATCH, (0, 0))
+        return {
+            "found": sum(count for count, _ in by_status.values()),
+            "filtered_out": total(JobStatus.FILTERED_OUT),
+            "similarity_dropped": low_total - low_scored,
+            "ai_scored": sum(scored for _, scored in by_status.values()),
+            "matched": total(
+                JobStatus.MATCHED,
+                JobStatus.DRAFTED,
+                JobStatus.APPROVED,
+                JobStatus.SENDING,
+                JobStatus.APPLIED,
+            ),
+            "waiting": total(JobStatus.NEW, JobStatus.SCREENED),
+        }
+
     def companies_applied_since(self, *, days: int) -> set[str]:
         """Return casefolded company names applied to within the last N days."""
         if days <= 0:

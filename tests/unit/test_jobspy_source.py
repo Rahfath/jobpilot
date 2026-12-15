@@ -134,3 +134,45 @@ def test_supported_country_is_passed_to_jobspy(monkeypatch: pytest.MonkeyPatch) 
 
     assert calls[0]["site_name"] == ["indeed", "linkedin"]
     assert calls[0]["country_indeed"] == "qatar"
+
+
+def test_city_is_combined_with_country_and_salary_is_added_to_the_description(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def fake_scrape_jobs(**kwargs: object) -> pd.DataFrame:
+        calls.append(dict(kwargs))
+        return pd.DataFrame(
+            [
+                {
+                    "site": "linkedin",
+                    "title": "Dev",
+                    "company": "Acme",
+                    "description": "Great role",
+                    "min_amount": 1200000.0,
+                    "max_amount": 1800000.0,
+                    "currency": "LKR",
+                    "interval": "yearly",
+                },
+                {
+                    "site": "linkedin",
+                    "title": "No pay",
+                    "company": "Acme",
+                    "description": "Nothing stated",
+                    "min_amount": float("nan"),
+                    "max_amount": float("nan"),
+                    "currency": float("nan"),
+                    "interval": float("nan"),
+                },
+            ]
+        )
+
+    monkeypatch.setattr("jobpilot.sources.jobspy_source.scrape_jobs", fake_scrape_jobs)
+    criteria = SearchCriteria(keywords=["dev"], country="sri lanka", city="Colombo")
+    postings = list(JobSpySource(["linkedin"]).fetch(criteria))
+
+    assert calls[0]["location"] == "Colombo, sri lanka"
+    assert calls[0]["google_search_term"] == "dev jobs in Colombo, sri lanka"
+    assert postings[0].description.endswith("Salary (monthly): 100000-150000 LKR")
+    assert "Salary" not in postings[1].description

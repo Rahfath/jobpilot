@@ -15,16 +15,19 @@ from jobpilot.core.config import load_profile
 from jobpilot.core.models import EmailDraft, JobPosting, JobRecord, JobStatus, SearchCriteria
 from jobpilot.delivery.email_applier import SendReport
 from jobpilot.export.excel import ExportResult, export_applications
+from jobpilot.matching.cvterms import CvTerms, load_cv_terms, merge_terms
 from jobpilot.matching.embedder import best_resume
-from jobpilot.matching.resumes import load_resumes
+from jobpilot.matching.resumes import ResumeVariant, load_resumes
 from jobpilot.matching.scorer import MatchScorer
 from jobpilot.processing.extract import enrich
-from jobpilot.processing.filters import build_rules, first_rejection
+from jobpilot.processing.filters import build_relevance, build_rules, first_rejection, skill_hits
 from jobpilot.processing.normalize import build_dedupe_key, normalize_posting
 from jobpilot.sources import build_sources
 from jobpilot.sources.state import SourceState
 
 log = logging.getLogger(__name__)
+
+MAX_CV_KEYWORDS = 4  # extra searches added from your CV; each one is a request to every site
 
 
 def _notify(callback: Callable[..., None], *args: object) -> None:
@@ -74,8 +77,37 @@ class Pipeline:
     def __init__(self, ctx: AppContext) -> None:
         self._ctx = ctx
         self._repo = ctx.repo
+        self._terms: dict[str, CvTerms | None] = {}  # CV terms per profile, read once
 
-    def discover(self, criteria: SearchCriteria, *, respect_intervals: bool = False) -> int:
+    def cv_terms(self, profile_name: str) -> CvTerms | None:
+        """What your CVs say (titles, skills, ...), or None if they cannot be read.
+
+        Needs an uploaded CV and, the first time a CV is seen, the AI key. Any problem is
+        logged and returns None, so searching and matching carry on without CV terms.
+        """
+        if profile_name not in self._terms:
+            terms: CvTerms | None = None
+            try:
+                profile = load_profile(profile_name, self._ctx.settings.profiles_dir)
+                found = load_cv_terms(
+                    profile_name,
+                    self._ctx.settings.profiles_dir,
+                    profile,
+                    lambda: self._ctx.llm,
+                )
+                terms = merge_terms(found)
+            except Exception as exc:  # no CV yet, no AI key, network down: carry on
+                log.warning("Could not read search terms from your CV: %s", exc)
+            self._terms[profile_name] = terms
+        return self._terms[profile_name]
+
+    def discover(
+        self,
+        criteria: SearchCriteria,
+        *,
+        respect_intervals: bool = False,
+        profile_name: str = "default",
+    ) -> int:
         """Fetch postings from all configured sources, enrich, and store unseen ones.
 
         Returns how many new jobs were saved. Jobs are streamed, so they are not all held in memory.
@@ -83,6 +115,7 @@ class Pipeline:
         skipped until its min_interval_minutes has passed.
         """
         state = SourceState()
+        criteria = self._with_cv_keywords(criteria, profile_name)
 
         def _stream() -> Iterator[JobPosting]:
             for source in build_sources(self._ctx.settings.sources):
@@ -97,11 +130,31 @@ class Pipeline:
 
         return self._repo.add_new(_stream(), key_fn=build_dedupe_key)
 
-    def screen(self, criteria: SearchCriteria) -> ScreenReport:
+    def _with_cv_keywords(self, criteria: SearchCriteria, profile_name: str) -> SearchCriteria:
+        """Add the job titles found in your CV to the keywords you typed (if that is turned on)."""
+        if not self._ctx.settings.search.use_cv_keywords:
+            return criteria
+        terms = self.cv_terms(profile_name)
+        if terms is None:
+            return criteria
+        have = {keyword.casefold() for keyword in criteria.keywords}
+        extra = [title for title in terms.titles if title.casefold() not in have]
+        extra = extra[:MAX_CV_KEYWORDS]
+        if not extra:
+            return criteria
+        log.info("Also searching for titles from your CV: %s", ", ".join(extra))
+        return criteria.model_copy(update={"keywords": [*criteria.keywords, *extra]})
+
+    def screen(self, criteria: SearchCriteria, *, profile_name: str = "default") -> ScreenReport:
         """Enrich NEW jobs and apply hard filter rules before any AI call. No AI cost here."""
         cfg = self._ctx.settings.filters
         recent = self._repo.companies_applied_since(days=cfg.skip_company_applied_within_days)
-        rules = build_rules(cfg, criteria, recent)
+        terms = self.cv_terms(profile_name) if cfg.require_relevance else None
+        relevance = build_relevance(
+            [*criteria.keywords, *(terms.titles if terms else [])],
+            terms.skills if terms else [],
+        )
+        rules = build_rules(cfg, criteria, recent, relevance)
 
         screened = 0
         filtered_out = 0
@@ -159,6 +212,11 @@ class Pipeline:
         llm_scored = 0
         matched_ids: list[int] = []
 
+        # Free first pass: drop jobs whose CV similarity is too low, and note which CV skills
+        # each remaining job mentions. Nothing here costs an AI call.
+        terms = self.cv_terms(profile_name)
+        skills = terms.skills if terms else []
+        candidates: list[tuple[int, float, JobRecord, ResumeVariant]] = []
         for idx, job in enumerate(jobs):
             variant = variants[int(best_indices[idx])]
             sim = float(best_scores[idx])
@@ -173,7 +231,14 @@ class Pipeline:
                 )
                 pre_filtered += 1
                 continue
+            hits = skill_hits(f"{job.posting.title} {job.posting.description}", skills)
+            candidates.append((hits, sim, job, variant))
 
+        # Spend the AI calls on the most promising jobs first: most CV skills mentioned, then
+        # closest to your CV. When the per-run cap is reached, the rest wait for the next run.
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+
+        for _hits, sim, job, variant in candidates:
             if llm_scored >= cfg.max_llm_calls_per_run:
                 log.info(
                     "Reached max_llm_calls_per_run (%d); remaining screened jobs left queued.",

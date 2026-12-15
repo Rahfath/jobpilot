@@ -113,6 +113,20 @@
         <div>
           <label for="wiz-keywords">Job keywords (comma-separated)</label>
           <input id="wiz-keywords" type="text" name="keywords" value="{{ settings.search.keywords | join(', ') }}" required>
+          <button class="btn btn-sm" type="button"
+                  hx-post="/settings/suggest-keywords"
+                  hx-params="llm_base_url,llm_api_key"
+                  hx-include="[name='llm_base_url'], [name='llm_api_key']"
+                  hx-target="#cv-suggestions"
+                  hx-swap="outerHTML"
+                  hx-indicator="#suggest-busy"
+                  style="margin-top: 0.4rem;">
+            Suggest from my CV
+          </button>
+          <span id="suggest-busy" class="muted htmx-indicator">Reading your CV...</span>
+          {% set suggestions = none %}
+          {% set suggest_error = "" %}
+          {% include "partials/cv_suggestions.html" %}
         </div>
         <div>
           <label for="wiz-country">Country (or "worldwide")</label>
@@ -150,4 +164,5 @@
       <button class="btn btn-primary btn-lg" type="submit">Save &amp; open Dashboard</button>
     </div>
   </form>
+  {% include "partials/cv_suggest_script.html" %}
 {% endblock %}

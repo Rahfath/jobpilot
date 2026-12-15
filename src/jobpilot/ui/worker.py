@@ -94,6 +94,11 @@ class MonitorWorker:
                 events = [e for e in self._events if e.seq > after_seq]
             return events
 
+    def release_waiters(self) -> None:
+        """Wake anything blocked in wait_for_events (used when the server is shutting down)."""
+        with self._cond:
+            self._cond.notify_all()
+
     def emit(self, kind: str, message: str, detail: str = "") -> WorkerEvent:
         """Append an event and wake all SSE listeners."""
         with self._cond:
