@@ -30,9 +30,10 @@ def _find_job(app_ctx: AppContext, job_id: int) -> JobRecord | None:
 
 
 @router.get("", response_class=HTMLResponse)
-async def jobs_page(request: Request, tab: str = "waiting") -> HTMLResponse:
-    """Render the Jobs review page with tabs in plain language."""
+async def jobs_page(request: Request, tab: str = "waiting", sort: str = "new") -> HTMLResponse:
+    """Render the Jobs review page with tabs in plain language, newest or oldest first."""
     active_tab = tab if tab in _TAB_STATUSES else "waiting"
+    active_sort = sort if sort in {"new", "old"} else "new"
     settings = request.app.state.settings_loader()
     app_ctx = AppContext(settings)
     counts = app_ctx.repo.count_by_status()
@@ -40,6 +41,8 @@ async def jobs_page(request: Request, tab: str = "waiting") -> HTMLResponse:
     jobs: list[JobRecord] = []
     for st in _TAB_STATUSES[active_tab]:
         jobs.extend(app_ctx.repo.list_by_status(st))
+    # Sort by the date jobpilot found each job; the id breaks ties.
+    jobs.sort(key=lambda j: (j.created_at, j.id), reverse=(active_sort == "new"))
 
     tab_counts = {
         "waiting": counts.get(JobStatus.DRAFTED, 0),
@@ -58,6 +61,7 @@ async def jobs_page(request: Request, tab: str = "waiting") -> HTMLResponse:
         "csrf_token": request.app.state.csrf_token,
         "active_nav": "jobs",
         "active_tab": active_tab,
+        "active_sort": active_sort,
         "tab_counts": tab_counts,
         "jobs": jobs,
         "dry_run": settings.sending.dry_run,

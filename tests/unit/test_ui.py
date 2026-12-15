@@ -319,6 +319,44 @@ def test_check_now_skips_the_wait_and_ignores_site_intervals(tmp_path: Path) -> 
     assert worker.check_now() is False  # stopped again
 
 
+def test_jobs_can_be_sorted_newest_or_oldest_first_and_show_dates(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app_ctx = AppContext(settings)
+    _seed_drafted_job(app_ctx, title="Older Role")
+    _seed_drafted_job(app_ctx, title="Newer Role")
+    app = create_app(settings_loader=lambda: settings)
+    client = TestClient(app)
+
+    # Make "Older Role" clearly older than "Newer Role".
+    from sqlalchemy import update
+
+    from jobpilot.infra.tables import JobRow
+
+    with app_ctx.repo._session_factory() as session:  # noqa: SLF001
+        session.execute(
+            update(JobRow).where(JobRow.id == 1).values(created_at=datetime(2026, 1, 1, tzinfo=UTC))
+        )
+        session.commit()
+
+    newest = client.get("/jobs?tab=waiting&sort=new").text
+    oldest = client.get("/jobs?tab=waiting&sort=old").text
+    assert newest.index("Newer Role") < newest.index("Older Role")
+    assert oldest.index("Older Role") < oldest.index("Newer Role")
+    assert "Found: 01 Jan 2026" in newest
+    # The sort button lives in the tab row and flips the order, keeping the current tab.
+    assert "Newest first" in newest and "/jobs?tab=waiting&sort=old" in newest
+    assert "Oldest first" in oldest and "/jobs?tab=waiting&sort=new" in oldest
+    # Tab links keep the chosen order.
+    assert "/jobs?tab=approved&sort=old" in oldest
+    # Posted/Found dates are on their own line, not in the company/source line.
+    assert 'class="muted job-dates"' in newest
+
+    # An unknown sort value falls back to newest first and the page still loads.
+    fallback = client.get("/jobs?tab=waiting&sort=nonsense")
+    assert fallback.status_code == 200
+    assert fallback.text.index("Newer Role") < fallback.text.index("Older Role")
+
+
 def test_first_run_redirects_to_setup_and_wizard_saves(tmp_path: Path) -> None:
     cfg_path = tmp_path / "config.yaml"
     env_path = tmp_path / ".env"

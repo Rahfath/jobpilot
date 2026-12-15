@@ -200,6 +200,15 @@ body {
   font-weight: 500;
 }
 
+.tab-sort {
+  margin-left: auto;
+}
+
+.job-dates {
+  margin-top: 0.2rem;
+  font-size: 0.9em;
+}
+
 .tab.active {
   background: var(--primary);
   border-color: var(--primary);

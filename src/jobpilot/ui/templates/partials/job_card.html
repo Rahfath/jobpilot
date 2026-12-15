@@ -13,6 +13,9 @@
           &middot; <a href="{{ job.posting.url }}" target="_blank" rel="noopener noreferrer">View posting</a>
         {% endif %}
       </div>
+      <div class="muted job-dates">
+        {% if job.posting.date_posted %}Posted: {{ job.posting.date_posted.strftime('%d %b %Y') }} &middot; {% endif %}Found: {{ job.created_at.strftime('%d %b %Y') }}
+      </div>
     </div>
     <div>
       {% if job.match_score is not none %}

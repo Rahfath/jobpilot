@@ -32,17 +32,22 @@
   </div>
 
   <div class="tabs">
-    <a class="tab {% if active_tab == 'waiting' %}active{% endif %}" href="/jobs?tab=waiting">
+    <a class="tab {% if active_tab == 'waiting' %}active{% endif %}" href="/jobs?tab=waiting&sort={{ active_sort }}">
       Waiting for your approval ({{ tab_counts.waiting }})
     </a>
-    <a class="tab {% if active_tab == 'approved' %}active{% endif %}" href="/jobs?tab=approved">
+    <a class="tab {% if active_tab == 'approved' %}active{% endif %}" href="/jobs?tab=approved&sort={{ active_sort }}">
       Approved ({{ tab_counts.approved }})
     </a>
-    <a class="tab {% if active_tab == 'sent' %}active{% endif %}" href="/jobs?tab=sent">
+    <a class="tab {% if active_tab == 'sent' %}active{% endif %}" href="/jobs?tab=sent&sort={{ active_sort }}">
       Sent ({{ tab_counts.sent }})
     </a>
-    <a class="tab {% if active_tab == 'rejected' %}active{% endif %}" href="/jobs?tab=rejected">
+    <a class="tab {% if active_tab == 'rejected' %}active{% endif %}" href="/jobs?tab=rejected&sort={{ active_sort }}">
       Not a match ({{ tab_counts.rejected }})
+    </a>
+    <a class="tab tab-sort"
+       href="/jobs?tab={{ active_tab }}&sort={{ 'old' if active_sort == 'new' else 'new' }}"
+       title="Click to switch the order">
+      {% if active_sort == 'new' %}Newest first &darr;{% else %}Oldest first &uarr;{% endif %}
     </a>
   </div>
 
