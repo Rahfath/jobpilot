@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -89,6 +90,42 @@ def test_email_applier_dry_run_cap_and_error_isolation(tmp_path: Path) -> None:
     second = applier.send_approved(live=True)
     assert second.sent == 1
     assert sent_to == ["hr0@example.com", "hr2@example.com", "hr3@example.com"]
+
+
+def test_each_email_gets_its_own_session_and_stop_interrupts_wait(tmp_path: Path) -> None:
+    repo = JobRepository(create_session_factory(f"sqlite:///{tmp_path / 'jobpilot.db'}"))
+    pdf = tmp_path / "cv.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    _seed_approved(repo, 4, pdf)
+
+    sessions = 0
+    sent_to: list[str] = []
+
+    class _FakeSmtp:
+        def send(self, draft: EmailDraft) -> None:
+            sent_to.append(draft.to)
+
+    class _FakeMailer:
+        @contextmanager
+        def session(self):  # type: ignore[no-untyped-def]
+            nonlocal sessions
+            sessions += 1
+            yield _FakeSmtp()
+
+    cfg = SendingSettings(daily_cap=5, delay_seconds=(0, 0))
+    applier = EmailApplier(_FakeMailer(), repo, cfg)  # type: ignore[arg-type]
+    report = applier.send_approved(live=True, max_count=2, stop_event=threading.Event())
+    assert report.sent == 2
+    assert sessions == 2  # a new login per email, never one left idle through the wait
+
+    # A stop request during the wait leaves the remaining job approved.
+    stop = threading.Event()
+    stop.set()
+    long_wait = SendingSettings(daily_cap=5, delay_seconds=(300, 300))
+    stopped = EmailApplier(_FakeMailer(), repo, long_wait)  # type: ignore[arg-type]
+    result = stopped.send_approved(live=True, stop_event=stop)
+    assert result.sent == 1
+    assert repo.count_by_status()[JobStatus.APPROVED] == 1
 
 
 def test_crash_after_sending_never_resends(tmp_path: Path) -> None:

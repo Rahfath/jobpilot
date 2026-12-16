@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import random
+import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from jobpilot.core.config import SendingSettings
@@ -32,7 +34,14 @@ class EmailApplier:
         self._repo = repo
         self._cfg = cfg
 
-    def send_approved(self, *, live: bool, max_count: int | None = None) -> SendReport:
+    def send_approved(
+        self,
+        *,
+        live: bool,
+        max_count: int | None = None,
+        stop_event: threading.Event | None = None,
+        on_wait: Callable[[float], None] | None = None,
+    ) -> SendReport:
         """Send (or, when live is False, preview) approved drafts.
 
         The number sent is limited by the daily cap, minus what was already
@@ -61,12 +70,22 @@ class EmailApplier:
         if not jobs:
             return report
 
-        with self._mailer.session() as smtp:  # one login for the whole batch
-            for position, job in enumerate(jobs):
-                if job.draft is None:
-                    continue
-                if position:  # wait before every send except the first
-                    time.sleep(random.uniform(*self._cfg.delay_seconds))
+        sent_any = False
+        for job in jobs:
+            if job.draft is None:
+                continue
+            if sent_any:  # wait before every send except the first
+                delay = random.uniform(*self._cfg.delay_seconds)
+                if stop_event is not None:
+                    if stop_event.wait(delay):
+                        break  # stopped; remaining jobs stay approved
+                else:
+                    time.sleep(delay)
+                if on_wait is not None:
+                    on_wait(delay)
+            # A fresh login per email: a connection left idle during the wait above can be
+            # dropped by the mail server.
+            with self._mailer.session() as smtp:
                 # Saved as SENDING before the email leaves, so a crash cannot cause a second send.
                 self._repo.set_status(job.id, JobStatus.SENDING)
                 try:
@@ -74,7 +93,9 @@ class EmailApplier:
                 except MailError as error:
                     self._repo.set_status(job.id, JobStatus.FAILED, reason=str(error))
                     report.failed += 1
+                    sent_any = True
                     continue
                 self._repo.mark_applied(job.id)
                 report.sent += 1
+                sent_any = True
         return report

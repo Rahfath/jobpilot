@@ -17,15 +17,30 @@
         </p>
       </div>
       <div>
-        <button class="btn btn-primary"
+        <button id="send-btn" class="btn btn-primary"
                 hx-post="/jobs/send"
                 hx-target="#send-result"
                 hx-swap="innerHTML"
+                data-count="{{ approved_ready }}"
+                {% if approved_ready == 0 %}disabled title="Nothing approved yet. Approve a job first."{% endif %}
                 {% if not dry_run %}
                 hx-confirm="Send approved emails now? Real emails will be delivered up to your daily limit ({{ daily_cap }}/day)."
                 {% endif %}>
-          Send approved now
+          Send approved now (<span id="send-count">{{ approved_ready }}</span>)
         </button>
+        <script>
+          // Approving a card does not reload the page, so keep the button in step with it.
+          document.body.addEventListener("htmx:afterRequest", function (e) {
+            var path = (e.detail.pathInfo && e.detail.pathInfo.requestPath) || "";
+            if (!e.detail.successful || !/\/jobs\/\d+\/approve$/.test(path)) return;
+            var btn = document.getElementById("send-btn");
+            var n = document.getElementById("send-count");
+            if (!btn || !n) return;
+            n.textContent = String(parseInt(n.textContent, 10) + 1);
+            btn.disabled = false;
+            btn.removeAttribute("title");
+          });
+        </script>
       </div>
     </div>
     <div id="send-result" style="margin-top: 0.75rem;"></div>

@@ -4,8 +4,10 @@ so any stage can run alone (`jobpilot match`) or resume after a crash."""
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -344,9 +346,24 @@ class Pipeline:
 
         return DraftReport(drafted=drafted, auto_approved=auto_approved, failed=failed)
 
-    def send(self, *, live: bool, max_count: int | None = None) -> SendReport:
-        """Send approved applications, or preview them when live is False."""
-        return self._ctx.applier.send_approved(live=live, max_count=max_count)
+    def send(
+        self,
+        *,
+        live: bool,
+        max_count: int | None = None,
+        stop_event: threading.Event | None = None,
+        on_wait: Callable[[float], None] | None = None,
+    ) -> SendReport:
+        """Send approved applications, or preview them when live is False.
+
+        stop_event lets the caller interrupt the wait between emails.
+        """
+        extra: dict[str, Any] = {}
+        if stop_event is not None:
+            extra["stop_event"] = stop_event
+        if on_wait is not None:
+            extra["on_wait"] = on_wait
+        return self._ctx.applier.send_approved(live=live, max_count=max_count, **extra)
 
     def export(self) -> ExportResult:
         """Sync user edits from Excel and rebuild applications.xlsx."""

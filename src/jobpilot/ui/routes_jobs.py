@@ -16,8 +16,8 @@ router = APIRouter(prefix="/jobs")
 
 _TAB_STATUSES: dict[str, list[JobStatus]] = {
     "waiting": [JobStatus.DRAFTED],
-    "approved": [JobStatus.APPROVED],
-    "sent": [JobStatus.APPLIED],
+    "approved": [JobStatus.APPROVED, JobStatus.SENDING],
+    "sent": [JobStatus.APPLIED, JobStatus.FAILED],
     "rejected": [JobStatus.LOW_MATCH, JobStatus.FILTERED_OUT, JobStatus.SKIPPED],
 }
 
@@ -46,8 +46,8 @@ async def jobs_page(request: Request, tab: str = "waiting", sort: str = "new") -
 
     tab_counts = {
         "waiting": counts.get(JobStatus.DRAFTED, 0),
-        "approved": counts.get(JobStatus.APPROVED, 0),
-        "sent": counts.get(JobStatus.APPLIED, 0),
+        "approved": counts.get(JobStatus.APPROVED, 0) + counts.get(JobStatus.SENDING, 0),
+        "sent": counts.get(JobStatus.APPLIED, 0) + counts.get(JobStatus.FAILED, 0),
         "rejected": (
             counts.get(JobStatus.LOW_MATCH, 0)
             + counts.get(JobStatus.FILTERED_OUT, 0)
@@ -65,6 +65,7 @@ async def jobs_page(request: Request, tab: str = "waiting", sort: str = "new") -
         "tab_counts": tab_counts,
         "jobs": jobs,
         "dry_run": settings.sending.dry_run,
+        "approved_ready": counts.get(JobStatus.APPROVED, 0),
         "sent_today": sent_today,
         "daily_cap": settings.sending.daily_cap,
     }
@@ -119,14 +120,22 @@ async def job_skip(request: Request, job_id: int) -> HTMLResponse:
 async def send_approved_now(request: Request) -> HTMLResponse:
     """Send (or preview in practice mode) all approved applications within the daily cap."""
     settings = request.app.state.settings_loader()
-    app_ctx = AppContext(settings)
-    pipeline = request.app.state.pipeline_factory(app_ctx)
-    live = not settings.sending.dry_run
-    report = pipeline.send(live=live)
-    if live:
-        msg = f"Sent {report.sent} email(s). Failed: {report.failed}."
-        cls = "notice-ok" if report.failed == 0 else "notice-warn"
+    worker = request.app.state.worker
+    if AppContext(settings).repo.count_by_status().get(JobStatus.APPROVED, 0) == 0:
+        return HTMLResponse(
+            '<div class="notice notice-muted">Nothing to send. Approve a job first.</div>'
+        )
+    if not worker.send_in_background(settings):
+        return HTMLResponse(
+            '<div class="notice notice-warn">Already sending. Please wait for it to finish.</div>'
+        )
+    low, high = settings.sending.delay_seconds
+    if settings.sending.dry_run:
+        msg = "Practice mode: previewing approved emails (no real emails will be sent)."
     else:
-        msg = f"Practice mode: previewed {report.previewed} email(s) (no real emails were sent)."
-        cls = "notice-ok"
-    return HTMLResponse(f'<div class="notice {cls}">{msg}</div>')
+        msg = (
+            "Sending started in the background. Emails go out one by one with a wait of "
+            f"{low}-{high} seconds between them. Progress shows on the Dashboard; "
+            "you can keep using the app."
+        )
+    return HTMLResponse(f'<div class="notice notice-ok">{msg}</div>')

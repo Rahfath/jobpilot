@@ -58,6 +58,8 @@ class MonitorWorker:
         self._wake_event = threading.Event()  # set by stop() or check_now() to end the wait
         self._force_next = False  # True when the next cycle was requested with "Check now"
         self._thread: threading.Thread | None = None
+        self._send_thread: threading.Thread | None = None
+        self._send_stop = threading.Event()  # interrupts the wait between emails
         self._running = False
         self._current_stage = "Idle"
         self._last_error: str | None = None
@@ -135,6 +137,7 @@ class MonitorWorker:
 
     def stop(self, timeout: float = 5.0) -> bool:
         """Signal the worker to stop and wait briefly for it to exit."""
+        self._send_stop.set()
         with self._cond:
             if not self._running:
                 return False
@@ -150,6 +153,53 @@ class MonitorWorker:
             self._cond.notify_all()
         self.emit("info", "Monitoring stopped.")
         return True
+
+    def send_in_background(self, settings: Settings) -> bool:
+        """Send approved emails on a background thread so the web server stays responsive.
+
+        Returns False when a send is already in progress. Takes the same file lock as the
+        monitoring cycle, so the two can never email the same job twice.
+        """
+        with self._cond:
+            if self._send_thread is not None and self._send_thread.is_alive():
+                return False
+            self._send_stop.clear()
+            self._send_thread = threading.Thread(
+                target=self._send_run,
+                args=(settings,),
+                name="jobpilot-send",
+                daemon=True,
+            )
+            self._send_thread.start()
+        return True
+
+    @property
+    def is_sending(self) -> bool:
+        with self._cond:
+            return self._send_thread is not None and self._send_thread.is_alive()
+
+    def _send_run(self, settings: Settings) -> None:
+        live = not settings.sending.dry_run
+        try:
+            self._lock_path.parent.mkdir(parents=True, exist_ok=True)
+            with FileLock(str(self._lock_path), timeout=0):
+                pipeline = self._pipeline_factory(AppContext(settings))
+                report = pipeline.send(
+                    live=live,
+                    stop_event=self._send_stop,
+                    on_wait=lambda secs: self.emit(
+                        "send", f"Waited {int(secs)}s before the next email."
+                    ),
+                )
+            if live:
+                self.emit("send", f"Sent {report.sent} email(s). Failed: {report.failed}.")
+            else:
+                self.emit("send", f"Practice mode: previewed {report.previewed} email(s).")
+        except Timeout:
+            self.emit("error", "Send skipped: a monitoring cycle is running. Try again after it.")
+        except Exception as exc:
+            log.exception("Background send failed")
+            self.emit("error", f"Sending failed: {exc}")
 
     def check_now(self) -> bool:
         """Skip the remaining wait and start the next cycle now.
@@ -230,7 +280,7 @@ class MonitorWorker:
                             on_draft=self._on_draft,
                         )
                         self._set_stage("Sending approved emails...")
-                        sent = pipeline.send(live=effective_live)
+                        sent = pipeline.send(live=effective_live, stop_event=self._stop_event)
                         pipeline.export()
 
                     with self._cond:
